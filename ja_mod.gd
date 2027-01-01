@@ -1,6 +1,6 @@
 extends Node
-# JA Mod 1.2 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
-const VER := "1.2"
+# JA Mod 1.3 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
+const VER := "1.3"
 var win: Window
 var status: Label
 var info: Label
@@ -17,6 +17,7 @@ var staff_ok := false
 var fame := false
 var crowd := false
 var hunt := false
+var duel := false
 var hunt_t := 0.0
 var eaten := 0
 var meals: Array[Dictionary] = []   # идущие сцены охоты
@@ -146,6 +147,15 @@ func _mend(p: Node) -> int:
 		n += 1
 	return n
 
+# Забор целее всего, когда его не таранят: гасим само желание вырваться, каждый кадр.
+func _calm(p: Node) -> void:
+	if p == null: return
+	var sec = p.security
+	sec._stress.clear()
+	sec._unease.clear()
+	for d in p.dinos:
+		if d.state == d.State.PUSH: sec._end_push(d, 5.0)
+
 func mend_fences() -> void:
 	var p = ready_or_say()
 	if p == null: return
@@ -204,6 +214,36 @@ func _hunt(p: Node) -> void:
 		meals.append({"park": p, "prey": prey, "pack": pack, "pen": pen, "phase": "chase", "t": 0.0, "bite": 0.0, "bites": 0})
 		return
 
+# Сила: размер, здоровье и немного сытости. По ней решается, кто кого.
+func _power(d) -> float:
+	return _len(d) * (0.4 + 0.6 * clampf(d.health / 100.0, 0.0, 1.0)) * (0.9 + 0.1 * d.hunger / 100.0)
+
+# Травоядных в вольере не осталось, а есть хочется: сильнейший хищник нападает на самого слабого.
+func _duel(p: Node) -> void:
+	if meals.size() >= 3: return
+	var hungry := []
+	for d in p.dinos:
+		if _can_hunt(d) and not _busy(d) and d.hunger < 20.0: hungry.append(d)
+	hungry.sort_custom(func(a, b): return _power(a) > _power(b))
+	for d in hungry:
+		var pen: int = p.grid.region_index(d.tile)
+		var weak = null
+		var food := false
+		for o in p.dinos:
+			if o == d or o.loose or p.grid.region_index(o.tile) != pen: continue
+			if hunt and String(o.data.get("diet", "")) == "herbivore":
+				food = true
+				break
+			if _can_hunt(o) and not _busy(o) and _power(o) <= _power(d) and (weak == null or _power(o) < _power(weak)): weak = o
+		if food or weak == null: continue
+		for c in [d, weak]:
+			if c.state == c.State.SLEEP: c.wake()
+			c.hold()
+		if weak._anims.has("death"):
+			weak._anim.get_animation(weak._anims["death"]).loop_mode = Animation.LOOP_NONE
+		meals.append({"park": p, "prey": weak, "pack": [d], "pen": pen, "phase": "chase", "t": 0.0, "bite": 0.0, "bites": 0, "duel": true})
+		return
+
 func _busy(d) -> bool:
 	for m in meals:
 		if is_same(m["prey"], d) or m["pack"].has(d): return true
@@ -250,7 +290,8 @@ func _meal(m: Dictionary, dt: float) -> bool:
 					c.position = np
 					c.tile = tile
 				c._play("run" if c._anims.has("run") else "walk", 1.0)
-			prey._turn_to(prey.position - m["pack"][0].position, dt * 0.4)
+			if m.has("duel"): prey._turn_to(m["pack"][0].position - prey.position, dt)
+			else: prey._turn_to(prey.position - m["pack"][0].position, dt * 0.4)
 			if near == m["pack"].size() or (near > 0 and m["t"] > 3.0) or m["t"] > 7.0: _phase(m, "bite")
 		"bite":
 			m["bite"] -= dt
@@ -261,9 +302,12 @@ func _meal(m: Dictionary, dt: float) -> bool:
 					var c = m["pack"][i]
 					c.ram()
 					if i < 3: _blood(p, spot + (c.position - spot) * 0.35 + Vector3(0, prey.badge_height() * randf_range(0.3, 0.55), 0), clampf(_len(prey) * 0.05, 0.3, 0.9))
+				if m.has("duel"):
+					prey._turn_to(m["pack"][0].position - prey.position, 0.2)
+					if m["bites"] < 5: prey.ram()       # слабый тоже огрызается
 				prey._jolt = 0.4
 				_sound(p, m["pack"][0])
-			if m["bites"] >= 4:
+			if m["bites"] >= (6 if m.has("duel") else 4):
 				if prey._anims.has("death"): prey._replay("death")
 				_phase(m, "fall")
 		"fall":
@@ -313,6 +357,7 @@ func _finish_meal(m: Dictionary) -> void:
 		c.happiness = maxf(c.happiness, 80.0)
 	eaten += 1
 	var text := ("%s съедает: %s (%s)" % [pack[0].nick, prey.nick, prey.species_name]) if pack.size() < 2 else ("Стая из %d съедает: %s (%s)" % [pack.size(), prey.nick, prey.species_name])
+	if m.has("duel"): text = "%s (%s) победил и съел: %s (%s)" % [pack[0].nick, pack[0].species_name, prey.nick, prey.species_name]
 	var at := Vector3(prey.global_position.x, 0.5, prey.global_position.z)
 	p.remove_dino(prey)
 	p.notify_at.emit(text, &"warn", at)
@@ -354,6 +399,7 @@ func set_crowd(on: bool) -> void:
 # ---------- цикл ----------
 func _process(dt: float) -> void:
 	if not meals.is_empty(): _meals(dt)
+	if fences_ok: _calm(park())
 	var k := Input.is_physical_key_pressed(KEY_F2)
 	if k and not key_down and win: toggle()
 	key_down = k
@@ -368,11 +414,12 @@ func _process(dt: float) -> void:
 	if p == null: return
 	if keep_cash and p.economy.money < 1000000: p.economy.borrow(1000000 - p.economy.money)
 	if happy: _feed(p)
-	elif hunt and p.speed > 0:
+	elif (hunt or duel) and p.speed > 0:
 		hunt_t += 0.25 * p.speed
 		if hunt_t >= 2.0:
 			hunt_t = 0.0
-			_hunt(p)
+			if hunt: _hunt(p)
+			if duel: _duel(p)
 	if no_ill:
 		p.health.natural = false
 		_cure(p)
@@ -460,7 +507,7 @@ func _build() -> void:
 	win.visible = false
 	win.always_on_top = true
 	win.unresizable = true
-	win.size = Vector2i(600, 832)
+	win.size = Vector2i(600, 896)
 	win.close_requested.connect(win.hide)
 	add_child(win)
 	var bg := Panel.new()
@@ -516,6 +563,7 @@ func _build() -> void:
 	_chk(v, "Динозавры всегда сыты и довольны", func(on): happy = on)
 	_chk(v, "Динозавры не болеют", set_no_ill)
 	_chk(v, "Хищники охотятся на травоядных", func(on): hunt = on)
+	_chk(v, "Голодные хищники едят друг друга", func(on): duel = on)
 	_chk(v, "Заборы не ломаются", func(on): fences_ok = on)
 	_chk(v, "Персонал не устаёт", func(on): staff_ok = on)
 	h = _row(v, "Яйцо в подарок")
