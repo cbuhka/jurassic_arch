@@ -1,6 +1,6 @@
 extends Node
-# JA Mod 1.4 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
-const VER := "1.4"
+# JA Mod 1.5 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
+const VER := "1.5"
 # Родня: эти виды ходят и охотятся вместе. Кого здесь нет, тот держится только своего вида.
 const KIN := {
 	"velociraptor": "raptor", "utahraptor": "raptor", "deinonychus": "raptor", "pyroraptor": "raptor", "microraptor": "raptor",
@@ -29,6 +29,8 @@ var hunt := false
 var duel := false
 var hunt_t := 0.0
 var herd_t := 0.0
+var clock := 0.0      # игровые секунды с начала
+var scared := {}      # кого прогнали: uid -> до какого времени не нападает
 var eaten := 0
 var meals: Array[Dictionary] = []   # идущие сцены охоты
 
@@ -302,7 +304,7 @@ func _duel(p: Node) -> void:
 	if meals.size() >= 3: return
 	var hungry := []
 	for d in p.dinos:
-		if _can_hunt(d) and not _busy(d) and d.hunger < 20.0: hungry.append(d)
+		if _can_hunt(d) and not _busy(d) and d.hunger < 20.0 and float(scared.get(d.uid, 0.0)) <= clock: hungry.append(d)
 	hungry.sort_custom(func(a, b): return _power(a) > _power(b))
 	for d in hungry:
 		var pen: int = p.grid.region_index(d.tile)
@@ -322,7 +324,8 @@ func _duel(p: Node) -> void:
 			elif _power(o) <= _power(d) and (own == null or _power(o) < _power(own)): own = o
 		if alien != null:
 			var pack := _gather(p, d, alien, pen, 40.0)
-			if _might(pack) >= least:
+			# от крайнего голода осторожность пропадает: нападёт и на того, за кого вступится стая
+			if _might(pack) >= (_power(alien) if d.hunger < 10.0 else least):
 				_attack(p, pack, alien, pen, true)
 				return
 		if own != null and d.hunger < 8.0:
@@ -360,31 +363,26 @@ func _meal(m: Dictionary, dt: float) -> bool:
 		"chase":
 			var near := 0
 			for c in m["pack"]:
-				var to: Vector3 = spot - c.position
-				to.y = 0.0
-				c._turn_to(to, dt)
-				var reach: float = _len(c) * 0.42 + _len(prey) * 0.10
-				if to.length() <= reach:
-					near += 1
-					c._play("idle", 1.2)
+				if _far(c, prey):
+					_close(m, c, dt)
 					continue
-				var v: float = float(c.data.get("run_speed", 4.0))
-				var np: Vector3 = c.position + to.normalized() * minf(v * dt, to.length() - reach * 0.95)
-				var tile: Vector2i = p.world_to_tile(np)
-				if p.grid.region_index(tile) == m["pen"]:
-					c.position = np
-					c.tile = tile
-				c._play("run" if c._anims.has("run") else "walk", 1.0)
+				near += 1
+				c._turn_to(spot - c.position, dt)
+				c._play("idle", 1.2)
 			if m.has("duel"): prey._turn_to(m["pack"][0].position - prey.position, dt)
 			else: prey._turn_to(prey.position - m["pack"][0].position, dt * 0.4)
 			if near == m["pack"].size() or (near > 0 and m["t"] > 3.0) or m["t"] > 7.0: _phase(m, "bite")
 		"bite":
+			if m.has("duel") and m["bites"] >= 2 and not m.has("help") and _rescue(m): return true
+			for c in m["pack"]:
+				if _far(c, prey): _close(m, c, dt)       # кто не успел, добегает
 			m["bite"] -= dt
 			if m["bite"] <= 0.0:
 				m["bite"] = 0.75
 				m["bites"] += 1
 				for i in m["pack"].size():
 					var c = m["pack"][i]
+					if _far(c, prey): continue
 					c.ram()
 					if i < 3: _blood(p, spot + (c.position - spot) * 0.35 + Vector3(0, prey.badge_height() * randf_range(0.3, 0.55), 0), clampf(_len(prey) * 0.05, 0.3, 0.9))
 				if m.has("duel"):
@@ -396,7 +394,10 @@ func _meal(m: Dictionary, dt: float) -> bool:
 				if prey._anims.has("death"): prey._replay("death")
 				_phase(m, "fall")
 		"fall":
+			for c in m["pack"]:
+				if _far(c, prey): _close(m, c, dt)
 			if m["t"] > 2.2:
+				if m.has("saved"): _only_hungry(m)
 				_phase(m, "feast")
 				m["gain"] = _portion(prey, m["pack"])
 		"feast":
@@ -417,6 +418,97 @@ func _meal(m: Dictionary, dt: float) -> bool:
 				_finish_meal(m)
 				return false
 	return true
+
+func _far(c, prey) -> bool:
+	var to: Vector3 = prey.position - c.position
+	to.y = 0.0
+	return to.length() > _len(c) * 0.42 + _len(prey) * 0.10
+
+func _close(m: Dictionary, c, dt: float) -> void:
+	var p = m["park"]
+	var to: Vector3 = m["prey"].position - c.position
+	to.y = 0.0
+	c._turn_to(to, dt)
+	var reach: float = _len(c) * 0.42 + _len(m["prey"]) * 0.10
+	var np: Vector3 = c.position + to.normalized() * minf(float(c.data.get("run_speed", 4.0)) * dt, to.length() - reach * 0.95)
+	var tile: Vector2i = p.world_to_tile(np)
+	if p.grid.region_index(tile) == m["pen"]:
+		c.position = np
+		c.tile = tile
+	c._play("run" if c._anims.has("run") else "walk", 1.0)
+
+# Напали на одного - бежит вся родня, даже сытая. Если вместе они сильнее, нападавшим конец:
+# голодная стая съедает вожака, сытая просто прогоняет всех. Возвращает true, если сцена повернулась.
+func _rescue(m: Dictionary) -> bool:
+	m["help"] = true
+	var p = m["park"]
+	var prey = m["prey"]
+	var foes: Array = m["pack"]
+	if _kin(foes[0]) == _kin(prey): return false
+	var help := []
+	for c in p.dinos:
+		if help.size() >= 7: break
+		if c == prey or not _can_hunt(c) or _busy(c) or _kin(c) != _kin(prey) or p.grid.region_index(c.tile) != m["pen"]: continue
+		if c.position.distance_to(prey.position) < 45.0: help.append(c)
+	if help.is_empty() or _might(help) + _power(prey) <= _might(foes): return false
+	help.sort_custom(func(a, b): return _power(a) > _power(b))
+	prey.health = maxf(minf(prey.health, 20.0), prey.health - 10.0)
+	var boss = foes[0]
+	for c in foes:
+		if _power(c) > _power(boss): boss = c
+	var team := help + [prey]
+	var hungry := team.any(func(c): return c.hunger <= 70.0)
+	for c in foes:
+		if c == boss and hungry: continue
+		c.health = maxf(minf(c.health, 20.0), c.health - 15.0)
+		scared[c.uid] = clock + 40.0
+		_run_off(p, c, prey.position)
+	var what := "%s (%s): стая прибежала на помощь, %s" % [prey.nick, prey.species_name, "теперь обед - %s (%s)" % [boss.nick, boss.species_name] if hungry else "%s (%s) прогнан" % [boss.nick, boss.species_name]]
+	p.notify_at.emit(what, &"warn", Vector3(prey.global_position.x, 0.5, prey.global_position.z))
+	say(what)
+	help[0]._roar()
+	if not hungry:
+		m["pack"] = []
+		_free_pack(m)
+		return true
+	for c in help:
+		if c.state == c.State.SLEEP: c.wake()
+		c.hold()
+	if boss._anims.has("death"): boss._anim.get_animation(boss._anims["death"]).loop_mode = Animation.LOOP_NONE
+	m["saved"] = true
+	m["prey"] = boss
+	m["pack"] = team
+	m["bites"] = 0
+	_phase(m, "chase")
+	return true
+
+# Отбивали все, а едят только голодные: сытым мясо хищника ни к чему.
+func _only_hungry(m: Dictionary) -> void:
+	var eat := []
+	var full := []
+	for c in m["pack"]: (eat if c.hunger <= 70.0 and not _far(c, m["prey"]) else full).append(c)
+	if eat.is_empty(): return
+	m["pack"] = eat
+	for c in full: c._set_state(c.State.IDLE, randf_range(1.0, 2.5))
+
+func _run_off(p: Node, c, from: Vector3) -> void:
+	c._set_state(c.State.IDLE, 2.0)
+	var nav = load("res://scripts/core/grid_nav.gd")
+	var fl: Dictionary = nav.flood(p.grid, c.tile, nav.Mode.DINO, p.grid.region_index(c.tile), false, 1500)
+	var goal := -1
+	var best := 0.0
+	for i in fl["order"]:
+		var far: float = p.tile_center(p.grid.tile_of(i)).distance_to(from)
+		if far > best:
+			best = far
+			goal = i
+	if goal < 0: return
+	var way = nav.path_from_flood(p.grid, fl, goal)
+	if way.size() > 1: c._start_path(way, c.State.IDLE, Vector3.ZERO)
+	if c.state == c.State.MOVE and not c.running:
+		c.running = true
+		c._speed = float(c.data.get("run_speed", 4.0))
+		c._play("run" if c._anims.has("run") else "walk", 1.0)
 
 # Сколько сытости достанется каждому: чем крупнее добыча и меньше стая, тем больше.
 func _portion(prey, pack: Array) -> float:
@@ -512,6 +604,7 @@ func _process(dt: float) -> void:
 	if happy: _feed(p)
 	elif (hunt or duel) and p.speed > 0:
 		hunt_t += 0.25 * p.speed
+		clock += 0.25 * p.speed
 		if hunt_t >= 2.0:
 			hunt_t = 0.0
 			if hunt: _hunt(p)
