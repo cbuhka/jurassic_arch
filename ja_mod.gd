@@ -1,6 +1,6 @@
 extends Node
-# JA Mod 1.7 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
-const VER := "1.7"
+# JA Mod 1.8 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
+const VER := "1.8"
 # Родня: эти виды ходят и охотятся вместе. Кого здесь нет, тот держится только своего вида.
 const KIN := {
 	"velociraptor": "raptor", "utahraptor": "raptor", "deinonychus": "raptor", "pyroraptor": "raptor", "microraptor": "raptor",
@@ -32,6 +32,7 @@ var herd_t := 0.0
 var arenas := {}      # номер вольера -> {"fight", "gong", "crowd"}
 var arena_mesh: ArrayMesh
 var shows := {}       # вольер, где идёт бой -> {"until", "call", "most"}
+var the_park = null   # парк, к которому относятся арены и зрители
 var faints := []      # кто из гостей лежит в обмороке
 var clock := 0.0      # игровые секунды с начала
 var scared := {}      # кого прогнали: uid -> до какого времени не нападает
@@ -228,7 +229,7 @@ func _hurry(v) -> void:
 	if randf() < 0.3: v.emote("alert", Color(0.9, 0.35, 0.2))
 
 # Реакция трибун. force: 1 - укус, 2 - кого-то съели или стая пришла на выручку, 3 - конец боя на арене.
-func _wow(p: Node, pen: int, force: int) -> void:
+func _wow(p: Node, pen: int, force: int, hush := false) -> void:
 	var fans := _fans(p, pen)
 	if fans.is_empty(): return
 	fans.shuffle()
@@ -253,14 +254,14 @@ func _wow(p: Node, pen: int, force: int) -> void:
 				ran += 1
 				v.panic(v._look)      # нервы сдали: с криком домой
 				continue
-		if loud < 5 and randf() < 0.6:
+		if not hush and loud < 5 and randf() < 0.6:
 			loud += 1
 			v.awe("", false)
 			_shout(v, words[(loud + randi() % 2 * 4) % words.size()])
 		elif randf() < 0.8: v.awe("", false)
 
 # Крик над головой. В игровой пузырёк длинная фраза не помещается, поэтому просто крупный текст.
-func _shout(v, text: String) -> void:
+func _shout(v, text: String, col := Color(1.0, 0.93, 0.35)) -> void:
 	if v._body == null or DisplayServer.get_name() == "headless": return
 	v._emote_cd = 3.0
 	var l := Label3D.new()
@@ -268,7 +269,7 @@ func _shout(v, text: String) -> void:
 	l.font = load("res://scripts/ui/ui_kit.gd").font("display_bold")
 	l.font_size = 64
 	l.outline_size = 18
-	l.modulate = Color(1.0, 0.93, 0.35)
+	l.modulate = col
 	l.outline_modulate = Color(0.30, 0.05, 0.03)
 	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	l.fixed_size = true
@@ -311,6 +312,12 @@ func _faint_tick(dt: float) -> void:
 
 # Вольеры с ареной: держит бойцов голодными, объявляет начало и победителя.
 func _arenas(p: Node) -> void:
+	if not is_same(the_park, p):      # загружен другой парк
+		the_park = p
+		arenas.clear()
+		shows.clear()
+		faints.clear()
+		scared.clear()
 	var seen := {}
 	for id in p.objects:
 		if String(p.objects[id]["kind"]) != ARENA: continue
@@ -319,7 +326,7 @@ func _arenas(p: Node) -> void:
 		var pen: int = p.grid.region_index(tile)
 		if seen.has(pen): continue
 		seen[pen] = true
-		if not arenas.has(pen): arenas[pen] = {"fight": false, "gong": clock + GONG, "crowd": 0}
+		if not arenas.has(pen): arenas[pen] = {"fight": false, "gong": clock + GONG, "crowd": 0, "bets": [], "open": true, "size": 0}
 		var a: Dictionary = arenas[pen]
 		var team := []
 		var kins := {}
@@ -342,14 +349,20 @@ func _arenas(p: Node) -> void:
 		if not team.is_empty() and (kins.size() > 1 or food > 0):
 			if clock < a["gong"] and not a["fight"]:
 				_show(pen, 4.0, 80)
+				_take_bets(p, pen, a, team)
 				continue
 			if not a["fight"]:
 				a["fight"] = true
+				a["size"] = team.size()
 				p.notify_at.emit("Арена: бой начинается, бойцов %d" % team.size(), &"warn", at)
 				say("Арена: бой начинается, бойцов %d" % team.size())
 				var audio = get_node_or_null("/root/Audio")
 				if audio != null: audio.play_at("crowd_ooh", at)
 			_show(pen, 8.0, 80)
+			# ставки принимают до первой крови
+			if team.size() < a["size"] and a["open"]: _close_bets(p, a, at)
+			a["size"] = maxi(a["size"], team.size())
+			_take_bets(p, pen, a, team)
 			for d in team:
 				d.starved_hours = 0
 				d.thirst = maxf(d.thirst, 60.0)
@@ -357,7 +370,10 @@ func _arenas(p: Node) -> void:
 		elif a["fight"]:
 			if team.any(func(d): return _busy(d)): continue      # пусть доедят
 			a["fight"] = false
-			if team.is_empty(): continue
+			if team.is_empty():
+				a["bets"] = []
+				a["open"] = true
+				continue
 			team.sort_custom(func(x, y): return _power(x) > _power(y))
 			for d in team:
 				d.hunger = 95.0
@@ -374,9 +390,105 @@ func _arenas(p: Node) -> void:
 			say(text)
 			team[0]._roar()
 			_show(pen, 6.0, 80)
-			_wow(p, pen, 3)
+			_wow(p, pen, 3, not a["bets"].is_empty())
+			_pay_bets(p, a, team, at)
 	for pen in arenas.keys():
 		if not seen.has(pen): arenas.erase(pen)
+
+# ---------- тотализатор для зрителей ----------
+const KIN_NAMES := {"raptor": "рапторы", "tyrant": "тираннозавры", "carchar": "кархародонтозавры", "spino": "спинозавры",
+	"allo": "аллозавры", "cerato": "цератозавры", "dilopho": "дилофозавры"}
+const LOST := ["ПРОДУЛ...", "ЖУЛЬЁ!", "СУДЬЮ НА МЫЛО!", "А ЖЕНЕ ЧТО СКАЖУ?", "БОЛЬШЕ НЕ СТАВЛЮ!", "ОН ПОДДАВАЛСЯ!"]
+
+func _side(kin: String, team: Array) -> String:
+	var kinds := {}
+	for d in team:
+		if _kin(d) == kin: kinds[d.species_name] = true
+	return String(kinds.keys()[0]) if kinds.size() == 1 else String(KIN_NAMES.get(kin, kin))
+
+# Каждый взрослый зритель ставит один раз. Чаще на сильных, но любители риска есть всегда.
+func _take_bets(p: Node, pen: int, a: Dictionary, team: Array) -> void:
+	if not a["open"]: return
+	var might := {}
+	for d in team: might[_kin(d)] = float(might.get(_kin(d), 0.0)) + _power(d)
+	if might.size() < 2: return
+	var total := 0.0
+	for k in might:
+		might[k] = pow(might[k], 1.3)
+		total += might[k]
+	var heard := 0
+	for v in _fans(p, pen):
+		if v.is_kid() or v.group != 0 or a["bets"].any(func(b): return is_same(b["v"], v)): continue
+		var roll := randf() * total
+		var on: String = might.keys()[0]
+		for k in might:
+			on = k
+			roll -= might[k]
+			if roll <= 0.0: break
+		var sum: int = [10, 20, 20, 50, 50, 100][randi() % 6]
+		a["bets"].append({"v": v, "on": on, "sum": sum, "side": _side(on, team)})
+		if heard < 2 and randf() < 0.5:
+			heard += 1
+			_shout(v, "$%d: %s!" % [sum, _side(on, team).to_upper()], Color(0.75, 0.95, 1.0))
+
+func _close_bets(p: Node, a: Dictionary, at: Vector3) -> void:
+	a["open"] = false
+	if a["bets"].is_empty(): return
+	var bank := 0
+	var by := {}
+	for b in a["bets"]:
+		bank += b["sum"]
+		by[b["side"]] = int(by.get(b["side"], 0)) + b["sum"]
+	var top: String = by.keys()[0]
+	for k in by:
+		if by[k] > by[top]: top = k
+	var text := "Ставки закрыты: %d, в банке %s. Чаще ставят на: %s (%d%%)" % [a["bets"].size(), fmt(bank), top, int(round(100.0 * by[top] / bank))]
+	p.notify_at.emit(text, &"info", at)
+	say(text)
+
+# Проигранное делят угадавшие, каждому по его ставке. Десятую часть проигранного берёт касса парка.
+func _pay_bets(p: Node, a: Dictionary, team: Array, at: Vector3) -> void:
+	var bets: Array = a["bets"]
+	a["bets"] = []
+	a["open"] = true
+	if bets.is_empty(): return
+	var kin := _kin(team[0])
+	var good := 0
+	var lost := 0
+	var hits := 0
+	for b in bets:
+		if b["on"] == kin:
+			good += b["sum"]
+			hits += 1
+		else: lost += b["sum"]
+	# никто не угадал - всё проигранное уходит в кассу
+	var fee: int = lost if good == 0 else int(round(lost * 0.1))
+	p.economy.earn(fee, &"donations")
+	var best := 0
+	var glad := 0
+	var mad := 0
+	bets.shuffle()
+	for b in bets:
+		var win: int = int(round(float(lost - fee) * b["sum"] / good)) if b["on"] == kin else 0
+		best = maxi(best, win)
+		var v = b["v"]
+		if not is_instance_valid(v) or v.done or v.scared: continue
+		if b["on"] == kin:
+			v.satisfaction = minf(100.0, v.satisfaction + 10.0)
+			v.awe("", false)
+			if glad < 4 and win > 0:
+				glad += 1
+				_shout(v, "+$%d!" % win, Color(0.45, 1.0, 0.45))
+		else:
+			v.satisfaction = maxf(0.0, v.satisfaction - 6.0)
+			if mad < 4:
+				_shout(v, LOST[(mad + bets.size()) % LOST.size()], Color(1.0, 0.55, 0.45))
+				mad += 1
+	var text := "Тотализатор: угадали %d из %d, лучший выигрыш %s, в кассу парка %s" % [hits, bets.size(), fmt(best), fmt(fee)]
+	if hits == 0: text = "Тотализатор: не угадал никто, весь банк %s уходит в кассу парка" % fmt(fee)
+	elif lost == 0: text = "Тотализатор: угадали все, делить нечего, ставки вернули"
+	p.notify_at.emit(text, &"info", at)
+	say(text)
 
 # Можно ли охотиться в этом вольере: на арене решает гонг, в остальных - переключатель.
 func _may(pen: int, on: bool) -> bool:
@@ -719,7 +831,8 @@ func _meal(m: Dictionary, dt: float) -> bool:
 			else: prey._turn_to(prey.position - m["pack"][0].position, dt * 0.4)
 			if near == m["pack"].size() or (near > 0 and m["t"] > 3.0) or m["t"] > 7.0: _phase(m, "bite")
 		"bite":
-			if m.has("duel") and m["bites"] >= 2 and not m.has("help") and _rescue(m): return true
+			if m.has("duel") and m["bites"] >= 5 and not m.has("help") and _rescue(m): return true
+			if m.has("duel"): _face(prey, m["pack"][0], dt * 2.5)
 			for c in m["pack"]:
 				if _far(c, prey): _close(m, c, dt)       # кто не успел, добегает
 			m["bite"] -= dt
@@ -738,15 +851,27 @@ func _meal(m: Dictionary, dt: float) -> bool:
 					if i < 3: _blood(p, spot + (c.position - spot) * 0.35 + Vector3(0, prey.badge_height() * randf_range(0.3, 0.55), 0), clampf(_len(prey) * 0.05, 0.3, 0.9))
 				if m.has("duel"):
 					prey._turn_to(m["pack"][0].position - prey.position, 0.2)
-					if m["bites"] < 5: prey.ram()       # слабый тоже огрызается
+					if m["bites"] < ROUNDS * 4 - 1 and randf() < 0.8: prey.ram()       # жертва тоже огрызается
 				prey._jolt = 0.4
 				_show(m["pen"], 12.0, 25)
-				if m["bites"] in [1, 4]: _wow(p, m["pen"], 1)
+				if m["bites"] % 6 == 1 or m["bites"] == 4: _wow(p, m["pen"], 1)
+				if m.has("duel"): _wear(m)
 				_sound(p, m["pack"][0])
-			if m["bites"] >= (6 if m.has("duel") else 4):
+			# бой идёт раундами: четыре удара, потом расходятся и кружат
+			if m.has("duel") and m["bites"] < ROUNDS * 4:
+				if m["bites"] % 4 == 0 and m["bite"] < 0.15 and int(m.get("rest", 0)) < m["bites"]:
+					m["rest"] = m["bites"]
+					_phase(m, "circle")
+			elif m["bites"] >= 4:
+				if m.has("duel") and _upset(m): prey = m["prey"]
 				if prey._anims.has("death"): prey._replay("death")
 				_wow(p, m["pen"], 2)
 				_phase(m, "fall")
+		"circle":
+			_circle(m, dt)
+			if m["t"] > 3.2:
+				_phase(m, "bite")
+				if randf() < 0.5: _sound(p, prey)
 		"fall":
 			for c in m["pack"]:
 				if _far(c, prey): _close(m, c, dt)
@@ -772,6 +897,63 @@ func _meal(m: Dictionary, dt: float) -> bool:
 				_finish_meal(m)
 				return false
 	return true
+
+const ROUNDS := 5
+
+func _face(d, foe, dt: float) -> void:
+	var to: Vector3 = foe.position - d.position
+	to.y = 0.0
+	d._turn_to(to, dt)
+
+# Раны: к концу боя измотаны все, проигравший сильнее.
+func _wear(m: Dictionary) -> void:
+	if not m.has("odds"):
+		var mine := pow(_might(m["pack"]), 2.0)
+		m["odds"] = mine / maxf(mine + pow(_power(m["prey"]), 2.0), 0.01)
+	m["prey"].health = maxf(minf(m["prey"].health, 15.0), m["prey"].health - 3.0)
+	for c in m["pack"]: c.health = maxf(minf(c.health, 35.0), c.health - 1.0)
+
+# Исход решает сила, но не наверняка: слабый иногда переламывает бой, и тогда падает нападавший.
+func _upset(m: Dictionary) -> bool:
+	if m.has("turned") or randf() < float(m.get("odds", 1.0)): return false
+	var hero = m["prey"]
+	var pack: Array = m["pack"]
+	var boss = pack[0]
+	m["pack"] = []
+	for c in pack:
+		if c == boss: continue
+		scared[c.uid] = clock + 15.0
+		_run_off(m["park"], c, hero.position)
+	if boss._anims.has("death"): boss._anim.get_animation(boss._anims["death"]).loop_mode = Animation.LOOP_NONE
+	m["prey"] = boss
+	m["pack"] = [hero]
+	m["turned"] = true
+	var text := "Перелом! %s (%s) одолел нападавшего: %s (%s)" % [hero.nick, hero.species_name, boss.nick, boss.species_name]
+	m["park"].notify_at.emit(text, &"warn", Vector3(hero.global_position.x, 0.5, hero.global_position.z))
+	say(text)
+	return true
+
+# Передышка: бойцы ходят вокруг противника боком и не сводят с него глаз.
+func _circle(m: Dictionary, dt: float) -> void:
+	var p = m["park"]
+	var prey = m["prey"]
+	_face(prey, m["pack"][0], dt * 2.5)
+	prey._play("idle", 1.2)
+	var side := 1.0 if int(m["bites"] / 4) % 2 == 0 else -1.0
+	for c in m["pack"]:
+		var off: Vector3 = c.position - prey.position
+		off.y = 0.0
+		var want: float = (_len(c) * 0.42 + _len(prey) * 0.10) * 1.35 + 0.8
+		var dist := maxf(off.length(), 0.1)
+		var v: float = float(c.data.get("walk_speed", 1.5)) * 1.3
+		var step: Vector3 = off.normalized().rotated(Vector3.UP, PI / 2.0) * side * v * dt + off.normalized() * clampf(want - dist, -v * dt, v * dt)
+		var np: Vector3 = c.position + step
+		var tile: Vector2i = p.world_to_tile(np)
+		if p.grid.region_index(tile) == m["pen"]:
+			c.position = np
+			c.tile = tile
+		c._turn_to(step.normalized() * 0.6 - off.normalized(), dt)
+		c._play("walk", 1.1)
 
 func _far(c, prey) -> bool:
 	var to: Vector3 = prey.position - c.position
@@ -831,6 +1013,8 @@ func _rescue(m: Dictionary) -> bool:
 		c.hold()
 	if boss._anims.has("death"): boss._anim.get_animation(boss._anims["death"]).loop_mode = Animation.LOOP_NONE
 	m["saved"] = true
+	m.erase("odds")
+	m.erase("rest")
 	m["prey"] = boss
 	m["pack"] = team
 	m["bites"] = 0
