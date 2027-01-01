@@ -1,6 +1,6 @@
 extends Node
-# JA Mod 1.8.1 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
-const VER := "1.8.1"
+# JA Mod 1.9 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
+const VER := "1.9"
 # Родня: эти виды ходят и охотятся вместе. Кого здесь нет, тот держится только своего вида.
 const KIN := {
 	"velociraptor": "raptor", "utahraptor": "raptor", "deinonychus": "raptor", "pyroraptor": "raptor", "microraptor": "raptor",
@@ -39,6 +39,125 @@ var scared := {}      # кого прогнали: uid -> до какого вр
 var eaten := 0
 var meals: Array[Dictionary] = []   # идущие сцены охоты
 
+# ---------- язык ----------
+# По-русски, если в игре выбран русский, иначе по-английски.
+const EN := {
+	"ОГО!": "WHOA!",
+	"МАМА!": "MOMMY!",
+	"ЖЕСТЬ!": "BRUTAL!",
+	"ОХРЕНЕТЬ!": "HOLY CRAP!",
+	"Я СНИМАЮ!": "I'M FILMING!",
+	"ВОТ ЭТО ДА!": "OH WOW!",
+	"А-А-А!": "AAAAH!",
+	"ТАК ЕГО!": "GET HIM!",
+	"ОН ЕГО СЪЕЛ!": "HE ATE HIM!",
+	"Я В ШОКЕ!": "I'M SHOCKED!",
+	"ЕЩЁ!!!": "MORE!!!",
+	"НЕ МОГУ СМОТРЕТЬ!": "I CAN'T LOOK!",
+	"ЭТО В ПРОГРАММЕ?!": "IS THIS PART OF THE SHOW?!",
+	"ВЕРНИТЕ БИЛЕТ!": "I WANT A REFUND!",
+	"ЛУЧШИЙ ДЕНЬ!": "BEST DAY EVER!",
+	"МНЕ ПЛОХО...": "I FEEL SICK...",
+	"ПРОДУЛ...": "LOST IT ALL...",
+	"ЖУЛЬЁ!": "CHEATERS!",
+	"СУДЬЮ НА МЫЛО!": "BOO, REFEREE!",
+	"А ЖЕНЕ ЧТО СКАЖУ?": "WHAT DO I TELL MY WIFE?",
+	"БОЛЬШЕ НЕ СТАВЛЮ!": "NEVER BETTING AGAIN!",
+	"ОН ПОДДАВАЛСЯ!": "IT WAS RIGGED!",
+	"рапторы": "raptors",
+	"тираннозавры": "tyrannosaurs",
+	"кархародонтозавры": "carcharodontosaurs",
+	"спинозавры": "spinosaurs",
+	"аллозавры": "allosaurs",
+	"цератозавры": "ceratosaurs",
+	"дилофозавры": "dilophosaurs",
+	"Арена: бой начинается, бойцов %d": "Arena: the fight begins, fighters: %d",
+	"Арена: победил %s (%s)": "Arena: the winner is %s (%s)",
+	"Арена: победила стая из %d, вожак %s (%s)": "Arena: won by a pack of %d led by %s (%s)",
+	". Зрителей: %d": ". Spectators: %d",
+	"Ставки закрыты: %d, в банке %s. Чаще ставят на: %s (%d%%)": "Bets are closed: %d, %s in the pot. Crowd favorite: %s (%d%%)",
+	"Тотализатор: угадали %d из %d, лучший выигрыш %s, в кассу парка %s": "Betting: %d of %d guessed right, best win %s, the park takes %s",
+	"Тотализатор: не угадал никто, весь банк %s уходит в кассу парка": "Betting: nobody guessed right, the whole pot of %s goes to the park",
+	"Тотализатор: угадали все, делить нечего, ставки вернули": "Betting: everyone guessed right, bets are returned",
+	"Сначала загрузите или начните парк.": "Load or start a park first.",
+	"Совместная игра: мод отключён.": "Co-op game: the mod is off.",
+	"динозавр": "dinosaur",
+	"динозавра": "dinosaurs",
+	"динозавров": "dinosaurs",
+	"Деньги: %s": "Money: %s",
+	"Введите целое число, например 250000 (можно с минусом).": "Enter a whole number, for example 250000 (minus is allowed).",
+	"Знания: %s": "Knowledge: %s",
+	"Исследований завершено: %d": "Research finished: %d",
+	"Сейчас ничего не исследуется.": "Nothing is being researched now.",
+	"Открыто исследований: %d, это всё.": "Research unlocked: %d, that is everything.",
+	"Уровень парка уже максимальный: %d.": "The park level is already at maximum: %d.",
+	"Уровень парка: %d": "Park level: %d",
+	"Накормлены и довольны: %s, вылечено: %d": "Fed and happy: %s, healed: %d",
+	"Починено секций забора: %d": "Fence sections repaired: %d",
+	"Опыт +500: %d чел.": "Experience +500: %d people",
+	"Перелом! %s (%s) одолел нападавшего: %s (%s)": "Upset! %s (%s) beat the attacker: %s (%s)",
+	"%s (%s): стая прибежала на помощь, %s": "%s (%s): the pack came to help, %s",
+	"теперь обед - %s (%s)": "now lunch is %s (%s)",
+	"%s (%s) прогнан": "%s (%s) is driven off",
+	"%s съедает: %s (%s)": "%s eats %s (%s)",
+	"Стая из %d съедает: %s (%s)": "A pack of %d eats %s (%s)",
+	"%s (%s) победил и съел: %s (%s)": "%s (%s) beat and ate %s (%s)",
+	"Стая из %d (вожак %s, %s) победила: %s (%s)": "A pack of %d (led by %s, %s) beat %s (%s)",
+	", сытость +%d": ", food +%d",
+	". Сытость +%d. Всего: %d": ". Food +%d. Total: %d",
+	"Яйцо в вольере: %s": "Egg placed in an enclosure: %s",
+	"Подходящего вольера нет, яйцо ждёт у портала.": "No suitable enclosure, the egg is waiting at the Portal.",
+	"Некуда: нужен пустой вольер или вольер этого вида с крепким забором.": "No room: you need an empty enclosure or one of this species with a strong fence.",
+	"Скорость времени: x%d": "Time speed: x%d",
+	"Деньги: %s   Знания: %s   Уровень парка: %d\nРепутация: %d   Динозавров: %d   Гостей: %d   Персонал: %d": "Money: %s   Knowledge: %s   Park level: %d\nReputation: %d   Dinosaurs: %d   Guests: %d   Staff: %d",
+	"ВЫКЛ   ": "OFF   ",
+	"ВКЛ     ": "ON     ",
+	"Деньги": "Money",
+	"+100 тыс.": "+100K",
+	"+1 млн": "+1M",
+	"+10 млн": "+10M",
+	"своя сумма": "any amount",
+	"Добавить": "Add",
+	"Денег не меньше 1 млн": "Money never below 1M",
+	"Наука и парк": "Research and park",
+	"Знания +1000": "Knowledge +1000",
+	"Завершить текущее": "Finish current",
+	"Открыть всё": "Unlock all",
+	"Уровень +1": "Level +1",
+	"Репутация всегда 100": "Reputation always 100",
+	"Наплыв гостей x5": "Guest rush x5",
+	"Динозавры и персонал": "Dinosaurs and staff",
+	"Накормить и вылечить": "Feed and heal",
+	"Починить заборы": "Repair fences",
+	"Персонал: опыт +500": "Staff: experience +500",
+	"Динозавры всегда сыты и довольны": "Dinosaurs are always fed and happy",
+	"Динозавры не болеют": "Dinosaurs never get ill",
+	"Хищники охотятся на травоядных": "Predators hunt herbivores",
+	"Голодные хищники едят друг друга": "Hungry predators eat each other",
+	"Заборы не ломаются": "Fences never break",
+	"Персонал не устаёт": "Staff never get tired",
+	"Яйцо в подарок": "Gift egg",
+	"Подарить": "Give",
+	"Скорость времени (пауза в игре на пробеле)": "Time speed (Space pauses the game)",
+	"Готов.": "Ready.",
+	"Ставится внутри вольера. Хищники в нём всегда голодны и бьются, пока не останется одна родня. Победителей арена кормит и лечит. Бой начинается через 15 секунд после последнего новичка.": "Place it inside an enclosure. Predators there are always hungry and fight until one family is left. The winners are fed and healed. The fight starts 15 seconds after the last newcomer."}
+var lang := ""
+
+func T(ru: String) -> String:
+	return ru if TranslationServer.get_locale().begins_with("ru") else String(EN.get(ru, ru))
+
+# В настройках игры сменили язык: окно и описание арены собираются заново, переключатели остаются как были.
+func _language() -> void:
+	var now := TranslationServer.get_locale()
+	if now == lang or win == null: return
+	lang = now
+	var was := win.visible
+	win.queue_free()
+	_build()
+	load("res://scripts/core/db.gd").buildables().erase(ARENA)
+	_arena_item()
+	if was: toggle()
+
 func _ready() -> void:
 	_arena_setup()
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -59,7 +178,7 @@ func _arena_setup() -> void:
 func _arena_item() -> void:
 	var all: Dictionary = load("res://scripts/core/db.gd").buildables()
 	if not all.has(ARENA):
-		all[ARENA] = {"name": "Arena", "description": "Ставится внутри вольера. Хищники в нём всегда голодны и бьются, пока не останется одна родня. Победителей арена кормит и лечит. Бой начинается через 15 секунд после последнего новичка." if TranslationServer.get_locale().begins_with("ru") else "Place it inside an enclosure. Predators there are always hungry and fight until one family is left. The winners are fed and healed. The fight starts 15 seconds after the last newcomer.",
+		all[ARENA] = {"name": "Arena", "description": T(T("Ставится внутри вольера. Хищники в нём всегда голодны и бьются, пока не останется одна родня. Победителей арена кормит и лечит. Бой начинается через 15 секунд после последнего новичка.")),
 			"category": "decor", "cost": 5000, "upkeep": 50, "inside_enclosure": true, "sound": "build_stone", "beauty": 6, "beauty_radius": 3}
 
 # Незнакомое здание игра рисует розовым шаром, здесь он заменяется на модель арены.
@@ -257,7 +376,7 @@ func _wow(p: Node, pen: int, force: int, hush := false) -> void:
 		if not hush and loud < 5 and randf() < 0.6:
 			loud += 1
 			v.awe("", false)
-			_shout(v, words[(loud + randi() % 2 * 4) % words.size()])
+			_shout(v, T(words[(loud + randi() % 2 * 4) % words.size()]))
 		elif randf() < 0.8: v.awe("", false)
 
 # Крик над головой. В игровой пузырёк длинная фраза не помещается, поэтому просто крупный текст.
@@ -291,7 +410,7 @@ func _shout(v, text: String, col := Color(1.0, 0.93, 0.35)) -> void:
 func _faint(v) -> void:
 	if v._body == null or faints.any(func(f): return is_same(f["v"], v)): return
 	v.awe("", false)
-	_shout(v, "МНЕ ПЛОХО...")
+	_shout(v, T("МНЕ ПЛОХО..."))
 	faints.append({"v": v, "t": 0.0})
 
 # Падает навзничь, лежит пять секунд, поднимается.
@@ -356,8 +475,8 @@ func _arenas(p: Node) -> void:
 			if not a["fight"]:
 				a["fight"] = true
 				a["size"] = team.size()
-				p.notify_at.emit("Арена: бой начинается, бойцов %d" % team.size(), &"warn", at)
-				say("Арена: бой начинается, бойцов %d" % team.size())
+				p.notify_at.emit(T("Арена: бой начинается, бойцов %d") % team.size(), &"warn", at)
+				say(T("Арена: бой начинается, бойцов %d") % team.size())
 				var audio = get_node_or_null("/root/Audio")
 				if audio != null: audio.play_at("crowd_ooh", at)
 			_show(pen, 8.0, 80)
@@ -382,10 +501,10 @@ func _arenas(p: Node) -> void:
 				d.hunger = 95.0
 				d.health = 100.0
 				_heal_ill(d)
-			var text := "Арена: победил %s (%s)" % [team[0].nick, team[0].species_name]
-			if team.size() > 1: text = "Арена: победила стая из %d, вожак %s (%s)" % [team.size(), team[0].nick, team[0].species_name]
+			var text := T("Арена: победил %s (%s)") % [team[0].nick, team[0].species_name]
+			if team.size() > 1: text = T("Арена: победила стая из %d, вожак %s (%s)") % [team.size(), team[0].nick, team[0].species_name]
 			var seats := _fans(p, pen).size()
-			if seats > 0: text += ". Зрителей: %d" % seats
+			if seats > 0: text += T(". Зрителей: %d") % seats
 			p.notify_at.emit(text, &"warn", at)
 			say(text)
 			team[0]._roar()
@@ -404,7 +523,7 @@ func _side(kin: String, team: Array) -> String:
 	var kinds := {}
 	for d in team:
 		if _kin(d) == kin: kinds[d.species_name] = true
-	return String(kinds.keys()[0]) if kinds.size() == 1 else String(KIN_NAMES.get(kin, kin))
+	return String(kinds.keys()[0]) if kinds.size() == 1 else T(String(KIN_NAMES.get(kin, kin)))
 
 # Каждый взрослый зритель ставит один раз. Чаще на сильных, но любители риска есть всегда.
 func _take_bets(p: Node, pen: int, a: Dictionary, team: Array) -> void:
@@ -443,7 +562,7 @@ func _close_bets(p: Node, a: Dictionary, at: Vector3) -> void:
 	var top: String = by.keys()[0]
 	for k in by:
 		if by[k] > by[top]: top = k
-	var text := "Ставки закрыты: %d, в банке %s. Чаще ставят на: %s (%d%%)" % [a["bets"].size(), fmt(bank), top, int(round(100.0 * by[top] / bank))]
+	var text := T("Ставки закрыты: %d, в банке %s. Чаще ставят на: %s (%d%%)") % [a["bets"].size(), fmt(bank), top, int(round(100.0 * by[top] / bank))]
 	p.notify_at.emit(text, &"info", at)
 	say(text)
 
@@ -484,11 +603,11 @@ func _pay_bets(p: Node, a: Dictionary, team: Array, at: Vector3) -> void:
 		else:
 			v.satisfaction = maxf(0.0, v.satisfaction - 6.0)
 			if mad < 4:
-				_shout(v, LOST[(mad + bets.size()) % LOST.size()], Color(1.0, 0.55, 0.45))
+				_shout(v, T(LOST[(mad + bets.size()) % LOST.size()]), Color(1.0, 0.55, 0.45))
 				mad += 1
-	var text := "Тотализатор: угадали %d из %d, лучший выигрыш %s, в кассу парка %s" % [hits, bets.size(), fmt(best), fmt(fee)]
-	if hits == 0: text = "Тотализатор: не угадал никто, весь банк %s уходит в кассу парка" % fmt(fee)
-	elif lost == 0: text = "Тотализатор: угадали все, делить нечего, ставки вернули"
+	var text := T("Тотализатор: угадали %d из %d, лучший выигрыш %s, в кассу парка %s") % [hits, bets.size(), fmt(best), fmt(fee)]
+	if hits == 0: text = T("Тотализатор: не угадал никто, весь банк %s уходит в кассу парка") % fmt(fee)
+	elif lost == 0: text = T("Тотализатор: угадали все, делить нечего, ставки вернули")
 	p.notify_at.emit(text, &"info", at)
 	say(text)
 
@@ -511,10 +630,10 @@ func scene() -> Node:
 func why_not() -> String:
 	var s = scene()
 	if s == null or s.park.economy == null or s.park.grid == null or s.hud == null:
-		return "Сначала загрузите или начните парк."
+		return T("Сначала загрузите или начните парк.")
 	var c = get_node_or_null("/root/Coop")
 	if s.park.mirror or (c != null and c.active):
-		return "Совместная игра: мод отключён."
+		return T("Совместная игра: мод отключён.")
 	return ""
 
 func park() -> Node:
@@ -532,19 +651,19 @@ func ready_or_say() -> Node:
 	return scene().park
 
 func dino_word(n: int) -> String:
-	return "%d %s" % [n, "динозавр" if n % 10 == 1 and n % 100 != 11 else "динозавра" if n % 10 in [2, 3, 4] and not n % 100 in [12, 13, 14] else "динозавров"]
+	return "%d %s" % [n, T("динозавр") if n % 10 == 1 and n % 100 != 11 else T("динозавра") if n % 10 in [2, 3, 4] and not n % 100 in [12, 13, 14] else T("динозавров")]
 
 # ---------- действия ----------
 func add_money(x: float) -> void:
 	var p = ready_or_say()
 	if p == null: return
 	p.economy.borrow(maxi(int(x), -int(p.economy.money)))
-	say("Деньги: %s" % fmt(p.economy.money))
+	say(T("Деньги: %s") % fmt(p.economy.money))
 
 func add_custom() -> void:
 	var s := amount.text.replace(" ", "")
 	if not s.is_valid_int() or absf(s.to_float()) > 1e12:
-		say("Введите целое число, например 250000 (можно с минусом).")
+		say(T("Введите целое число, например 250000 (можно с минусом)."))
 		return
 	add_money(s.to_float())
 
@@ -552,7 +671,7 @@ func add_knowledge(x: float) -> void:
 	var p = ready_or_say()
 	if p == null: return
 	p.research.add(x)
-	say("Знания: %s" % num(p.research.knowledge))
+	say(T("Знания: %s") % num(p.research.knowledge))
 
 func finish_research() -> void:
 	var p = ready_or_say()
@@ -561,7 +680,7 @@ func finish_research() -> void:
 	while p.research.active != "" and n < 50:
 		p.research.hurry(1e6)
 		n += 1
-	say("Исследований завершено: %d" % n if n > 0 else "Сейчас ничего не исследуется.")
+	say(T("Исследований завершено: %d") % n if n > 0 else T("Сейчас ничего не исследуется."))
 
 func all_research() -> void:
 	var p = ready_or_say()
@@ -578,16 +697,16 @@ func all_research() -> void:
 	r._rebuild()
 	r._announce(true)
 	p.apply_research()
-	say("Открыто исследований: %d, это всё." % r.nodes().size())
+	say(T("Открыто исследований: %d, это всё.") % r.nodes().size())
 
 func level_up() -> void:
 	var p = ready_or_say()
 	if p == null: return
 	if p.level.level >= p.level.max_level():
-		say("Уровень парка уже максимальный: %d." % p.level.level)
+		say(T("Уровень парка уже максимальный: %d.") % p.level.level)
 		return
 	p.level.add(p.level.to_next() + 1)
-	say("Уровень парка: %d" % p.level.level)
+	say(T("Уровень парка: %d") % p.level.level)
 
 func _feed(p: Node) -> void:
 	for d in p.dinos:
@@ -610,7 +729,7 @@ func care_dinos() -> void:
 	if p == null: return
 	_feed(p)
 	var n := _cure(p)
-	say("Накормлены и довольны: %s, вылечено: %d" % [dino_word(p.dinos.size()), n])
+	say(T("Накормлены и довольны: %s, вылечено: %d") % [dino_word(p.dinos.size()), n])
 
 func _mend(p: Node) -> int:
 	var n := 0
@@ -633,7 +752,7 @@ func _calm(p: Node) -> void:
 func mend_fences() -> void:
 	var p = ready_or_say()
 	if p == null: return
-	say("Починено секций забора: %d" % _mend(p))
+	say(T("Починено секций забора: %d") % _mend(p))
 
 func _rest(p: Node) -> void:
 	for s in p.staff.people:
@@ -645,7 +764,7 @@ func train_all() -> void:
 	var p = ready_or_say()
 	if p == null: return
 	for s in p.staff.people.duplicate(): p.staff.add_xp(s, 500.0)
-	say("Опыт +500: %d чел." % p.staff.people.size())
+	say(T("Опыт +500: %d чел.") % p.staff.people.size())
 
 func _meals(dt: float) -> void:
 	var p = park()
@@ -936,7 +1055,7 @@ func _upset(m: Dictionary) -> bool:
 	m["prey"] = boss
 	m["pack"] = [hero]
 	m["turned"] = true
-	var text := "Перелом! %s (%s) одолел нападавшего: %s (%s)" % [hero.nick, hero.species_name, boss.nick, boss.species_name]
+	var text := T("Перелом! %s (%s) одолел нападавшего: %s (%s)") % [hero.nick, hero.species_name, boss.nick, boss.species_name]
 	m["park"].notify_at.emit(text, &"warn", Vector3(hero.global_position.x, 0.5, hero.global_position.z))
 	say(text)
 	return true
@@ -1007,7 +1126,7 @@ func _rescue(m: Dictionary) -> bool:
 		c.health = maxf(minf(c.health, 20.0), c.health - 15.0)
 		scared[c.uid] = clock + 40.0
 		_run_off(p, c, prey.position)
-	var what := "%s (%s): стая прибежала на помощь, %s" % [prey.nick, prey.species_name, "теперь обед - %s (%s)" % [boss.nick, boss.species_name] if hungry else "%s (%s) прогнан" % [boss.nick, boss.species_name]]
+	var what := T("%s (%s): стая прибежала на помощь, %s") % [prey.nick, prey.species_name, T("теперь обед - %s (%s)") % [boss.nick, boss.species_name] if hungry else T("%s (%s) прогнан") % [boss.nick, boss.species_name]]
 	p.notify_at.emit(what, &"warn", Vector3(prey.global_position.x, 0.5, prey.global_position.z))
 	say(what)
 	help[0]._roar()
@@ -1087,16 +1206,16 @@ func _finish_meal(m: Dictionary) -> void:
 		if gain >= 15.0: c.starved_hours = 0
 		c.happiness = minf(100.0, c.happiness + gain * 0.4)
 	eaten += 1
-	var text := ("%s съедает: %s (%s)" % [pack[0].nick, prey.nick, prey.species_name]) if pack.size() < 2 else ("Стая из %d съедает: %s (%s)" % [pack.size(), prey.nick, prey.species_name])
+	var text := (T("%s съедает: %s (%s)") % [pack[0].nick, prey.nick, prey.species_name]) if pack.size() < 2 else (T("Стая из %d съедает: %s (%s)") % [pack.size(), prey.nick, prey.species_name])
 	if m.has("duel"):
 		if not no_ill and not arenas.has(m["pen"]):
 			for c in pack:
 				if c.ill == "": p.health.make_ill(c, "tummy")
-		text = ("%s (%s) победил и съел: %s (%s)" % [pack[0].nick, pack[0].species_name, prey.nick, prey.species_name]) if pack.size() < 2 else ("Стая из %d (вожак %s, %s) победила: %s (%s)" % [pack.size(), pack[0].nick, pack[0].species_name, prey.nick, prey.species_name])
+		text = (T("%s (%s) победил и съел: %s (%s)") % [pack[0].nick, pack[0].species_name, prey.nick, prey.species_name]) if pack.size() < 2 else (T("Стая из %d (вожак %s, %s) победила: %s (%s)") % [pack.size(), pack[0].nick, pack[0].species_name, prey.nick, prey.species_name])
 	var at := Vector3(prey.global_position.x, 0.5, prey.global_position.z)
 	p.remove_dino(prey)
-	p.notify_at.emit(text + ", сытость +%d" % int(round(gain)), &"warn", at)
-	say(text + ". Сытость +%d. Всего: %d" % [int(round(gain)), eaten])
+	p.notify_at.emit(text + T(", сытость +%d") % int(round(gain)), &"warn", at)
+	say(text + T(". Сытость +%d. Всего: %d") % [int(round(gain)), eaten])
 	_free_pack(m)
 	pack[0]._roar()
 
@@ -1112,14 +1231,14 @@ func gift_egg() -> void:
 	if eggs.item_count == 0 or eggs.selected < 0: return
 	var id: String = eggs.get_item_metadata(eggs.selected)
 	match String(p.portal_egg(id)):
-		"nest": say("Яйцо в вольере: %s" % eggs.get_item_text(eggs.selected))
-		"waits": say("Подходящего вольера нет, яйцо ждёт у портала.")
-		_: say("Некуда: нужен пустой вольер или вольер этого вида с крепким забором.")
+		"nest": say(T("Яйцо в вольере: %s") % eggs.get_item_text(eggs.selected))
+		"waits": say(T("Подходящего вольера нет, яйцо ждёт у портала."))
+		_: say(T("Некуда: нужен пустой вольер или вольер этого вида с крепким забором."))
 
 func set_speed(x: float) -> void:
 	if ready_or_say() == null: return
 	scene().hud.set_speed(x)
-	say("Скорость времени: x%d" % int(x))
+	say(T("Скорость времени: x%d") % int(x))
 
 func set_no_ill(on: bool) -> void:
 	no_ill = on
@@ -1141,6 +1260,7 @@ func _process(dt: float) -> void:
 	key_down = k
 	t += dt
 	if t < 0.25: return
+	_language()
 	t_info += t
 	t = 0.0
 	if win and win.visible and t_info > 0.5:
@@ -1181,7 +1301,7 @@ func _refresh() -> void:
 		return
 	var p = scene().park
 	if eggs.item_count == 0: _fill_eggs()
-	info.text = "Деньги: %s   Знания: %s   Уровень парка: %d\nРепутация: %d   Динозавров: %d   Гостей: %d   Персонал: %d" % [
+	info.text = T("Деньги: %s   Знания: %s   Уровень парка: %d\nРепутация: %d   Динозавров: %d   Гостей: %d   Персонал: %d") % [
 		fmt(p.economy.money), num(p.research.knowledge), p.level.level, int(p.reputation), p.dinos.size(), p.visitors.size(), p.staff.people.size()]
 
 func _fill_eggs() -> void:
@@ -1218,15 +1338,18 @@ func _btn(p: Node, text: String, cb: Callable) -> void:
 	b.pressed.connect(cb)
 	p.add_child(b)
 
-func _chk(p: Node, text: String, cb: Callable) -> void:
+func _chk(p: Node, text: String, cb: Callable, now := false) -> void:
 	var c := Button.new()
 	c.toggle_mode = true
-	c.text = "ВЫКЛ   " + text
+	c.text = T("ВЫКЛ   ") + text
 	c.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	c.focus_mode = Control.FOCUS_NONE
+	if now:
+		c.set_pressed_no_signal(true)
+		c.text = T("ВКЛ     ") + text
 	c.toggled.connect(func(on: bool):
 		cb.call(on)
-		c.text = ("ВКЛ     " if on else "ВЫКЛ   ") + text)
+		c.text = (T("ВКЛ     ") if on else T("ВЫКЛ   ")) + text)
 	p.add_child(c)
 
 func _box(col: Color) -> StyleBoxFlat:
@@ -1282,45 +1405,45 @@ func _build() -> void:
 	mc.add_child(v)
 	info = Label.new()
 	v.add_child(info)
-	var h := _row(v, "Деньги")
-	_btn(h, "+100 тыс.", add_money.bind(1e5))
-	_btn(h, "+1 млн", add_money.bind(1e6))
-	_btn(h, "+10 млн", add_money.bind(1e7))
+	var h := _row(v, T("Деньги"))
+	_btn(h, T("+100 тыс."), add_money.bind(1e5))
+	_btn(h, T("+1 млн"), add_money.bind(1e6))
+	_btn(h, T("+10 млн"), add_money.bind(1e7))
 	h = _row(v, "")
 	amount = LineEdit.new()
-	amount.placeholder_text = "своя сумма"
+	amount.placeholder_text = T("своя сумма")
 	amount.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	amount.text_submitted.connect(func(_s): add_custom())
 	h.add_child(amount)
-	_btn(h, "Добавить", add_custom)
-	_chk(v, "Денег не меньше 1 млн", func(on): keep_cash = on)
-	h = _row(v, "Наука и парк")
-	_btn(h, "Знания +1000", add_knowledge.bind(1000.0))
-	_btn(h, "Завершить текущее", finish_research)
-	_btn(h, "Открыть всё", all_research)
-	_btn(h, "Уровень +1", level_up)
-	_chk(v, "Репутация всегда 100", func(on): fame = on)
-	_chk(v, "Наплыв гостей x5", set_crowd)
-	h = _row(v, "Динозавры и персонал")
-	_btn(h, "Накормить и вылечить", care_dinos)
-	_btn(h, "Починить заборы", mend_fences)
-	_btn(h, "Персонал: опыт +500", train_all)
-	_chk(v, "Динозавры всегда сыты и довольны", func(on): happy = on)
-	_chk(v, "Динозавры не болеют", set_no_ill)
-	_chk(v, "Хищники охотятся на травоядных", func(on): hunt = on)
-	_chk(v, "Голодные хищники едят друг друга", func(on): duel = on)
-	_chk(v, "Заборы не ломаются", func(on): fences_ok = on)
-	_chk(v, "Персонал не устаёт", func(on): staff_ok = on)
-	h = _row(v, "Яйцо в подарок")
+	_btn(h, T("Добавить"), add_custom)
+	_chk(v, T("Денег не меньше 1 млн"), func(on): keep_cash = on, keep_cash)
+	h = _row(v, T("Наука и парк"))
+	_btn(h, T("Знания +1000"), add_knowledge.bind(1000.0))
+	_btn(h, T("Завершить текущее"), finish_research)
+	_btn(h, T("Открыть всё"), all_research)
+	_btn(h, T("Уровень +1"), level_up)
+	_chk(v, T("Репутация всегда 100"), func(on): fame = on, fame)
+	_chk(v, T("Наплыв гостей x5"), set_crowd, crowd)
+	h = _row(v, T("Динозавры и персонал"))
+	_btn(h, T("Накормить и вылечить"), care_dinos)
+	_btn(h, T("Починить заборы"), mend_fences)
+	_btn(h, T("Персонал: опыт +500"), train_all)
+	_chk(v, T("Динозавры всегда сыты и довольны"), func(on): happy = on, happy)
+	_chk(v, T("Динозавры не болеют"), set_no_ill, no_ill)
+	_chk(v, T("Хищники охотятся на травоядных"), func(on): hunt = on, hunt)
+	_chk(v, T("Голодные хищники едят друг друга"), func(on): duel = on, duel)
+	_chk(v, T("Заборы не ломаются"), func(on): fences_ok = on, fences_ok)
+	_chk(v, T("Персонал не устаёт"), func(on): staff_ok = on, staff_ok)
+	h = _row(v, T("Яйцо в подарок"))
 	eggs = OptionButton.new()
 	eggs.focus_mode = Control.FOCUS_NONE
 	eggs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(eggs)
-	_btn(h, "Подарить", gift_egg)
-	h = _row(v, "Скорость времени (пауза в игре на пробеле)")
+	_btn(h, T("Подарить"), gift_egg)
+	h = _row(v, T("Скорость времени (пауза в игре на пробеле)"))
 	for x in [1.0, 2.0, 4.0, 8.0, 16.0]:
 		_btn(h, "x%d" % int(x), set_speed.bind(x))
 	status = Label.new()
-	status.text = "Готов."
+	status.text = T("Готов.")
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(status)

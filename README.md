@@ -3,7 +3,7 @@
 Let the dinosaurs settle it! 🦖
 
 Offline single-player mod for **Jurassic Architect** 1.2.10. Press **F2** in a park for money, research, animals, staff and time speed. Build an arena, and the whole park comes running to watch, scream and bet.
-The panel and the crowd speak Russian.
+The panel, messages and the crowd are in Russian if the game is set to Russian, otherwise in English.
 
 > **13+** Predators hunt, fight and eat each other, with blood drops. Hunting and fights are off by default. They start when you turn them on in the panel or build an arena.
 
@@ -52,7 +52,7 @@ If you move the game folder, run `install.bat` again. To remove the mod, demolis
 
 ## Русский
 
-Одиночный мод для **Jurassic Architect** 1.2.10. Панель открывается по **F2**.
+Одиночный мод для **Jurassic Architect** 1.2.10. Панель открывается по **F2**. Язык мода – русский, если он выбран в настройках игры, иначе английский.
 
 > **13+** Хищники охотятся, дерутся и едят друг друга, есть капли крови. Охота и бои по умолчанию выключены и начинаются, когда вы включите их в панели или построите арену.
 
