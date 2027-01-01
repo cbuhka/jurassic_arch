@@ -1,6 +1,6 @@
 extends Node
-# JA Mod 1.1 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
-const VER := "1.1"
+# JA Mod 1.2 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
+const VER := "1.2"
 var win: Window
 var status: Label
 var info: Label
@@ -19,6 +19,7 @@ var crowd := false
 var hunt := false
 var hunt_t := 0.0
 var eaten := 0
+var meals: Array[Dictionary] = []   # идущие сцены охоты
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -162,37 +163,162 @@ func train_all() -> void:
 	for s in p.staff.people.duplicate(): p.staff.add_xp(s, 500.0)
 	say("Опыт +500: %d чел." % p.staff.people.size())
 
-# Голодный хищник съедает ближайшее травоядное в своём вольере, стая рядом наедается вместе с ним.
+func _meals(dt: float) -> void:
+	var p = park()
+	if p == null or (p.speed <= 0 and is_instance_valid(p)):
+		if p == null: meals.clear()
+		return
+	# на быстрой перемотке сцена ускоряется, но не до мельтешения
+	var step := minf(dt, 0.05) * clampf(float(p.speed), 1.0, 3.0)
+	for i in range(meals.size() - 1, -1, -1):
+		if not _meal(meals[i], step): meals.remove_at(i)
+
+# Голодный хищник выбирает ближайшее травоядное в своём вольере, стая рядом охотится вместе с ним.
 func _hunt(p: Node) -> void:
+	if meals.size() >= 3: return
 	for d in p.dinos.duplicate():
-		if not _can_hunt(d) or d.hunger > 35.0: continue
+		if not _can_hunt(d) or d.hunger > 35.0 or _busy(d): continue
 		var pen: int = p.grid.region_index(d.tile)
 		var prey = null
 		var best := 0.0
 		for o in p.dinos:
-			if String(o.data.get("diet", "")) != "herbivore" or o.loose or p.grid.region_index(o.tile) != pen: continue
+			if String(o.data.get("diet", "")) != "herbivore" or o.loose or _busy(o) or p.grid.region_index(o.tile) != pen: continue
+			if o.state == o.State.TRANQ: continue
 			var far: float = d.global_position.distance_to(o.global_position)
-			if far < 6.0 + _len(d) + _len(o) and (prey == null or far < best):
+			if far < 14.0 + _len(d) + _len(o) and (prey == null or far < best):
 				prey = o
 				best = far
 		if prey == null: continue
-		var at: Vector3 = prey.global_position
-		var pack := 0
+		var pack := [d]
 		for c in p.dinos:
-			if not _can_hunt(c) or c.hunger > 80.0 or p.grid.region_index(c.tile) != pen: continue
-			if c != d and c.global_position.distance_to(at) > 20.0 + _len(prey): continue
-			c.hunger = 100.0
-			c.starved_hours = 0
-			c.happiness = maxf(c.happiness, 80.0)
-			if c.has_method("_replay") and c.state != c.State.SLEEP: c._replay("attack")
-			pack += 1
-		eaten += 1
-		var text := "%s съедает: %s (%s)" % [d.nick, prey.nick, prey.species_name] if pack < 2 else "Стая из %d съедает: %s (%s)" % [pack, prey.nick, prey.species_name]
-		p.health.sparkles(p, at + Vector3(0, prey.badge_height() * 0.4, 0), Color(0.9, 0.25, 0.15), clampf(_len(prey) * 0.16, 0.6, 2.2), 40)
-		p.remove_dino(prey)
-		p.notify_at.emit(text, &"warn", at)
-		say(text + ". Всего: %d" % eaten)
-		return   # не больше одной жертвы за раз
+			if pack.size() >= 5: break
+			if c == d or not _can_hunt(c) or _busy(c) or c.hunger > 70.0 or p.grid.region_index(c.tile) != pen: continue
+			if c.global_position.distance_to(prey.global_position) < 20.0 + _len(prey): pack.append(c)
+		for c in pack:
+			if c.state == c.State.SLEEP: c.wake()
+			c.hold()
+		if prey.state == prey.State.SLEEP: prey.wake()
+		prey.hold()
+		if prey._anims.has("death"):
+			prey._anim.get_animation(prey._anims["death"]).loop_mode = Animation.LOOP_NONE
+		meals.append({"park": p, "prey": prey, "pack": pack, "pen": pen, "phase": "chase", "t": 0.0, "bite": 0.0, "bites": 0})
+		return
+
+func _busy(d) -> bool:
+	for m in meals:
+		if is_same(m["prey"], d) or m["pack"].has(d): return true
+	return false
+
+func _blood(p: Node, at: Vector3, size: float) -> void:
+	p.health.sparkles(p, at, Color(0.85, 0.16, 0.10), size, 14)
+
+func _meal_ok(m: Dictionary) -> bool:
+	if not is_instance_valid(m["park"]) or not is_instance_valid(m["prey"]) or m["prey"].is_queued_for_deletion(): return false
+	var left := []
+	for c in m["pack"]:
+		if is_instance_valid(c) and not c.is_queued_for_deletion() and c.state == c.State.IDLE: left.append(c)
+	m["pack"] = left
+	return not left.is_empty() and m["prey"].state == m["prey"].State.IDLE
+
+# Игра сама держит участников на месте (hold), здесь только сцена.
+func _meal(m: Dictionary, dt: float) -> bool:
+	var fell: bool = m["phase"] in ["fall", "feast"]
+	if not _meal_ok(m):
+		if fell and is_instance_valid(m["park"]) and is_instance_valid(m["prey"]) and not m["prey"].is_queued_for_deletion(): m["park"].remove_dino(m["prey"])
+		_free_pack(m)
+		return false
+	var p = m["park"]
+	var prey = m["prey"]
+	var spot: Vector3 = prey.position
+	m["t"] += dt
+	match m["phase"]:
+		"chase":
+			var near := 0
+			for c in m["pack"]:
+				var to: Vector3 = spot - c.position
+				to.y = 0.0
+				c._turn_to(to, dt)
+				var reach: float = _len(c) * 0.42 + _len(prey) * 0.10
+				if to.length() <= reach:
+					near += 1
+					c._play("idle", 1.2)
+					continue
+				var v: float = float(c.data.get("run_speed", 4.0))
+				var np: Vector3 = c.position + to.normalized() * minf(v * dt, to.length() - reach * 0.95)
+				var tile: Vector2i = p.world_to_tile(np)
+				if p.grid.region_index(tile) == m["pen"]:
+					c.position = np
+					c.tile = tile
+				c._play("run" if c._anims.has("run") else "walk", 1.0)
+			prey._turn_to(prey.position - m["pack"][0].position, dt * 0.4)
+			if near == m["pack"].size() or (near > 0 and m["t"] > 3.0) or m["t"] > 7.0: _phase(m, "bite")
+		"bite":
+			m["bite"] -= dt
+			if m["bite"] <= 0.0:
+				m["bite"] = 0.75
+				m["bites"] += 1
+				for i in m["pack"].size():
+					var c = m["pack"][i]
+					c.ram()
+					if i < 3: _blood(p, spot + (c.position - spot) * 0.35 + Vector3(0, prey.badge_height() * randf_range(0.3, 0.55), 0), clampf(_len(prey) * 0.05, 0.3, 0.9))
+				prey._jolt = 0.4
+				_sound(p, m["pack"][0])
+			if m["bites"] >= 4:
+				if prey._anims.has("death"): prey._replay("death")
+				_phase(m, "fall")
+		"fall":
+			if m["t"] > 2.2: _phase(m, "feast")
+		"feast":
+			m["bite"] -= dt
+			for c in m["pack"]:
+				var to: Vector3 = spot - c.position
+				to.y = 0.0
+				c._turn_to(to, dt)
+				if c._head != null: c._head.amount = 0.7 + 0.3 * sin(m["t"] * 5.0 + c.uid)
+				c.hunger = minf(100.0, c.hunger + dt * 14.0)
+				c.starved_hours = 0
+			if m["bite"] <= 0.0:
+				m["bite"] = 1.1
+				var c = m["pack"][randi() % m["pack"].size()]
+				c.ram()
+				_blood(p, spot + (c.position - spot) * 0.4 + Vector3(0, 0.6, 0), clampf(_len(prey) * 0.04, 0.3, 0.7))
+			if m["t"] > 5.5: prey.position.y -= dt * maxf(prey.badge_height(), 1.0) * 0.45
+			if m["t"] > 8.0:
+				_finish_meal(m)
+				return false
+	return true
+
+func _phase(m: Dictionary, to: String) -> void:
+	m["phase"] = to
+	m["t"] = 0.0
+	m["bite"] = 0.0
+
+func _sound(p: Node, d) -> void:
+	var audio = get_node_or_null("/root/Audio")
+	if audio != null: audio.play_at(String(d.data.get("call", "bellow")), d.global_position + Vector3(0, 2, 0), -4, float(d.data.get("call_pitch", 1)) * 1.15)
+
+func _free_pack(m: Dictionary) -> void:
+	for c in m["pack"]:
+		if is_instance_valid(c) and not c.is_queued_for_deletion() and c.state == c.State.IDLE: c._set_state(c.State.IDLE, randf_range(1.5, 3.0))
+	if is_instance_valid(m["prey"]) and not m["prey"].is_queued_for_deletion() and m["prey"].state == m["prey"].State.IDLE:
+		m["prey"]._set_state(m["prey"].State.IDLE, 1.0)
+
+func _finish_meal(m: Dictionary) -> void:
+	var p = m["park"]
+	var prey = m["prey"]
+	var pack: Array = m["pack"]
+	for c in pack:
+		c.hunger = 100.0
+		c.starved_hours = 0
+		c.happiness = maxf(c.happiness, 80.0)
+	eaten += 1
+	var text := ("%s съедает: %s (%s)" % [pack[0].nick, prey.nick, prey.species_name]) if pack.size() < 2 else ("Стая из %d съедает: %s (%s)" % [pack.size(), prey.nick, prey.species_name])
+	var at := Vector3(prey.global_position.x, 0.5, prey.global_position.z)
+	p.remove_dino(prey)
+	p.notify_at.emit(text, &"warn", at)
+	say(text + ". Всего: %d" % eaten)
+	_free_pack(m)
+	pack[0]._roar()
 
 func _can_hunt(d) -> bool:
 	return String(d.data.get("diet", "")) == "carnivore" and not d.loose and d.is_adult() and d.state != d.State.TRANQ
@@ -227,6 +353,7 @@ func set_crowd(on: bool) -> void:
 
 # ---------- цикл ----------
 func _process(dt: float) -> void:
+	if not meals.is_empty(): _meals(dt)
 	var k := Input.is_physical_key_pressed(KEY_F2)
 	if k and not key_down and win: toggle()
 	key_down = k
