@@ -1,6 +1,6 @@
 extends Node
-# JA Mod 1.5 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
-const VER := "1.5"
+# JA Mod 1.6 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
+const VER := "1.6"
 # Родня: эти виды ходят и охотятся вместе. Кого здесь нет, тот держится только своего вида.
 const KIN := {
 	"velociraptor": "raptor", "utahraptor": "raptor", "deinonychus": "raptor", "pyroraptor": "raptor", "microraptor": "raptor",
@@ -29,17 +29,195 @@ var hunt := false
 var duel := false
 var hunt_t := 0.0
 var herd_t := 0.0
+var arenas := {}      # номер вольера -> {"fight", "gong", "crowd"}
+var arena_mesh: ArrayMesh
 var clock := 0.0      # игровые секунды с начала
 var scared := {}      # кого прогнали: uid -> до какого времени не нападает
 var eaten := 0
 var meals: Array[Dictionary] = []   # идущие сцены охоты
 
 func _ready() -> void:
+	_arena_setup()
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	print("[JaMod] v", VER, " loaded. F2 = menu")
 	_build.call_deferred()
 
 # ---------- доступ к игре ----------
+# ---------- здание "Арена" ----------
+const ARENA := "ja_arena"
+const GONG := 15.0      # сколько игровых секунд ждать после последнего новичка
+
+func _arena_setup() -> void:
+	arena_mesh = _arena_model()
+	get_tree().node_added.connect(_arena_dress)
+	_arena_item()
+	_arena_icon()
+
+func _arena_item() -> void:
+	var all: Dictionary = load("res://scripts/core/db.gd").buildables()
+	if not all.has(ARENA):
+		all[ARENA] = {"name": "Арена", "description": "Ставится внутри вольера. Хищники в нём всегда голодны и бьются, пока не останется одна родня. Победителей арена кормит и лечит. Бой начинается через 15 секунд после последнего новичка.",
+			"category": "decor", "cost": 5000, "upkeep": 50, "inside_enclosure": true, "sound": "build_stone", "beauty": 6, "beauty_radius": 3}
+
+# Незнакомое здание игра рисует розовым шаром, здесь он заменяется на модель арены.
+func _arena_dress(n: Node) -> void:
+	if n is MeshInstance3D and n.mesh != arena_mesh and n.get_parent() != null and String(n.get_parent().name).begins_with(ARENA + "_"):
+		n.mesh = arena_mesh
+		n.material_override = null
+		n.position = Vector3.ZERO
+
+func _arena_part(groups: Dictionary, col: Color, mesh: Mesh, pos: Vector3, rot := Vector3.ZERO, glow := 0.0) -> void:
+	var key := "%s|%s" % [col.to_html(), glow]
+	if not groups.has(key):
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var m := StandardMaterial3D.new()
+		m.albedo_color = col
+		m.roughness = 0.85
+		if glow > 0.0:
+			m.emission_enabled = true
+			m.emission = col
+			m.emission_energy_multiplier = glow
+		st.set_material(m)
+		groups[key] = st
+	groups[key].append_from(mesh, 0, Transform3D(Basis.from_euler(rot).scaled(Vector3.ONE * 1.5), pos * 1.5))
+
+func _cyl(top: float, bottom: float, h: float, sides := 14) -> CylinderMesh:
+	var m := CylinderMesh.new()
+	m.top_radius = top
+	m.bottom_radius = bottom
+	m.height = h
+	m.radial_segments = sides
+	m.rings = 1
+	return m
+
+func _cube(x: float, y: float, z: float) -> BoxMesh:
+	var m := BoxMesh.new()
+	m.size = Vector3(x, y, z)
+	return m
+
+func _arena_model() -> ArrayMesh:
+	var g := {}
+	var stone := Color(0.62, 0.57, 0.50)
+	var wood := Color(0.36, 0.22, 0.13)
+	var gold := Color(0.88, 0.66, 0.22)
+	_arena_part(g, stone, _cyl(0.92, 1.0, 0.24, 10), Vector3(0, 0.12, 0))
+	_arena_part(g, Color(0.74, 0.69, 0.60), _cyl(0.74, 0.80, 0.16, 10), Vector3(0, 0.32, 0))
+	for x in [-0.62, 0.62]:
+		_arena_part(g, wood, _cyl(0.08, 0.11, 2.5, 8), Vector3(x, 1.6, 0))
+		_arena_part(g, stone, _cyl(0.20, 0.10, 0.20, 8), Vector3(x, 2.92, 0))
+		_arena_part(g, Color(1.0, 0.55, 0.12), _cyl(0.0, 0.15, 0.48, 7), Vector3(x, 3.22, 0), Vector3.ZERO, 1.6)
+		_arena_part(g, Color(0.72, 0.12, 0.10), _cube(0.26, 0.95, 0.03), Vector3(x * 1.38, 2.05, 0))
+	_arena_part(g, wood, _cube(1.9, 0.16, 0.16), Vector3(0, 2.62, 0))
+	_arena_part(g, gold, _cyl(0.47, 0.47, 0.07, 22), Vector3(0, 1.72, 0), Vector3(PI / 2, 0, 0))
+	_arena_part(g, Color(0.98, 0.82, 0.40), _cyl(0.17, 0.17, 0.14, 16), Vector3(0, 1.72, 0), Vector3(PI / 2, 0, 0))
+	for x in [-0.3, 0.3]: _arena_part(g, wood, _cyl(0.02, 0.02, 0.5, 5), Vector3(x, 2.32, 0))
+	# три царапины от когтей на гонге, с двух сторон
+	for z in [-0.06, 0.06]:
+		for x in [-0.28, 0.0, 0.28]: _arena_part(g, Color(0.45, 0.10, 0.06), _cube(0.05, 0.5, 0.05), Vector3(x, 1.72, z), Vector3(0, 0, 0.35))
+	var out := ArrayMesh.new()
+	for k in g: out = g[k].commit(out)
+	return out
+
+# Картинка для меню строительства: один кадр модели.
+func _arena_icon() -> void:
+	if DisplayServer.get_name() == "headless": return
+	var vp := SubViewport.new()
+	vp.size = Vector2i(256, 256)
+	vp.transparent_bg = true
+	vp.own_world_3d = true
+	vp.msaa_3d = Viewport.MSAA_4X
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	add_child(vp)
+	var mi := MeshInstance3D.new()
+	mi.mesh = arena_mesh
+	vp.add_child(mi)
+	var env := Environment.new()
+	env.background_mode = Environment.BG_CLEAR_COLOR
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(1.0, 0.95, 0.87)
+	env.ambient_light_energy = 0.75
+	var we := WorldEnvironment.new()
+	we.environment = env
+	vp.add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-45, 35, 0)
+	vp.add_child(sun)
+	var cam := Camera3D.new()
+	cam.fov = 28
+	vp.add_child(cam)
+	cam.position = Vector3(5.2, 5.0, 10.6)
+	cam.look_at(Vector3(0, 2.55, 0))
+	for i in 4: await get_tree().process_frame
+	var img := vp.get_texture().get_image()
+	vp.queue_free()
+	if img == null or img.is_empty(): return
+	load("res://scripts/ui/thumbnail_baker.gd")._shared[ARENA] = ImageTexture.create_from_image(img)
+
+# Вольеры с ареной: держит бойцов голодными, объявляет начало и победителя.
+func _arenas(p: Node) -> void:
+	var seen := {}
+	for id in p.objects:
+		if String(p.objects[id]["kind"]) != ARENA: continue
+		var tile: Vector2i = p.objects[id]["tile"]
+		if p.grid.enclosure_at(tile).is_empty(): continue
+		var pen: int = p.grid.region_index(tile)
+		if seen.has(pen): continue
+		seen[pen] = true
+		if not arenas.has(pen): arenas[pen] = {"fight": false, "gong": clock + GONG, "crowd": 0}
+		var a: Dictionary = arenas[pen]
+		var team := []
+		var kins := {}
+		var food := 0
+		var crowd_now := 0
+		for d in p.dinos:
+			if d.loose or p.grid.region_index(d.tile) != pen: continue
+			crowd_now += 1
+			# на арене не до забора
+			p.security._stress.erase(d.get_instance_id())
+			p.security._unease.erase(d.get_instance_id())
+			if d.state == d.State.PUSH: p.security._end_push(d, 5.0)
+			if _can_hunt(d):
+				team.append(d)
+				kins[_kin(d)] = true
+			elif String(d.data.get("diet", "")) == "herbivore": food += 1
+		if crowd_now > a["crowd"]: a["gong"] = clock + GONG
+		a["crowd"] = crowd_now
+		var at := Vector3(p.tile_center(tile).x, 0.5, p.tile_center(tile).z)
+		if not team.is_empty() and (kins.size() > 1 or food > 0):
+			if clock < a["gong"] and not a["fight"]: continue
+			if not a["fight"]:
+				a["fight"] = true
+				p.notify_at.emit("Арена: бой начинается, бойцов %d" % team.size(), &"warn", at)
+				say("Арена: бой начинается, бойцов %d" % team.size())
+			for d in team:
+				d.starved_hours = 0
+				d.thirst = maxf(d.thirst, 60.0)
+				if not _busy(d): d.hunger = 9.5
+		elif a["fight"]:
+			if team.any(func(d): return _busy(d)): continue      # пусть доедят
+			a["fight"] = false
+			if team.is_empty(): continue
+			team.sort_custom(func(x, y): return _power(x) > _power(y))
+			for d in team:
+				d.hunger = 95.0
+				d.health = 100.0
+				if d.ill != "":
+					d.ill = ""
+					d.ill_hours = 0
+					d.on_healed()
+			var text := "Арена: победил %s (%s)" % [team[0].nick, team[0].species_name]
+			if team.size() > 1: text = "Арена: победила стая из %d, вожак %s (%s)" % [team.size(), team[0].nick, team[0].species_name]
+			p.notify_at.emit(text, &"warn", at)
+			say(text)
+			team[0]._roar()
+	for pen in arenas.keys():
+		if not seen.has(pen): arenas.erase(pen)
+
+# Можно ли охотиться в этом вольере: на арене решает гонг, в остальных - переключатель.
+func _may(pen: int, on: bool) -> bool:
+	return arenas[pen]["fight"] if arenas.has(pen) else (on and not happy)
+
 func scene() -> Node:
 	var s = get_tree().current_scene
 	if s != null and "park" in s and "hud" in s and "menu_mode" in s and not s.menu_mode and is_instance_valid(s.park):
@@ -202,9 +380,10 @@ func _kin(d) -> String:
 func _gather(p: Node, d, target, pen: int, below: float) -> Array:
 	var pack := [d]
 	for c in p.dinos:
-		if pack.size() >= 6: break
+		# обычно до шести, но на крупного хищника мелочь собирается толпой
+		if pack.size() >= 14 or (pack.size() >= 6 and (String(target.data.get("diet", "")) != "carnivore" or _might(pack) > _power(target) * 1.1)): break
 		if c == d or is_same(c, target) or not _can_hunt(c) or _busy(c) or c.hunger > below or _kin(c) != _kin(d) or p.grid.region_index(c.tile) != pen: continue
-		if c.global_position.distance_to(target.global_position) < 24.0 + _len(target): pack.append(c)
+		if c.global_position.distance_to(target.global_position) < (45.0 if d.hunger < 10.0 else 24.0) + _len(target): pack.append(c)
 	return pack
 
 func _might(pack: Array) -> float:
@@ -230,7 +409,7 @@ func _prey_for(p: Node, d, pen: int):
 		if String(o.data.get("diet", "")) != "herbivore" or o.loose or _busy(o) or p.grid.region_index(o.tile) != pen: continue
 		if o.state == o.State.TRANQ: continue
 		var far: float = d.global_position.distance_to(o.global_position)
-		if far > 14.0 + _len(d) + _len(o) or (prey != null and far >= best): continue
+		if (far > 14.0 + _len(d) + _len(o) and not arenas.has(pen)) or (prey != null and far >= best): continue
 		if d.hunger > 12.0 and _might(_gather(p, d, o, pen, 70.0)) < _power(o) * 0.35: continue
 		prey = o
 		best = far
@@ -238,15 +417,16 @@ func _prey_for(p: Node, d, pen: int):
 
 func _plants_near(p: Node, d, pen: int) -> bool:
 	for o in p.dinos:
-		if String(o.data.get("diet", "")) == "herbivore" and not o.loose and p.grid.region_index(o.tile) == pen and d.global_position.distance_to(o.global_position) <= 14.0 + _len(d) + _len(o): return true
+		if String(o.data.get("diet", "")) == "herbivore" and not o.loose and p.grid.region_index(o.tile) == pen and (d.global_position.distance_to(o.global_position) <= 14.0 + _len(d) + _len(o) or arenas.has(pen)): return true
 	return false
 
 # Голодный хищник выбирает ближайшее травоядное, с которым справится его стая. Совсем голодному всё равно, какого оно размера.
 func _hunt(p: Node) -> void:
 	if meals.size() >= 3: return
 	for d in p.dinos:
-		if not _can_hunt(d) or d.hunger > 35.0 or _busy(d): continue
+		if not _can_hunt(d) or d.hunger > 35.0 or _busy(d) or float(scared.get(d.uid, 0.0)) > clock: continue
 		var pen: int = p.grid.region_index(d.tile)
+		if not _may(pen, hunt): continue
 		var prey = _prey_for(p, d, pen)
 		if prey == null: continue
 		_attack(p, _gather(p, d, prey, pen, 70.0), prey, pen, false)
@@ -308,8 +488,9 @@ func _duel(p: Node) -> void:
 	hungry.sort_custom(func(a, b): return _power(a) > _power(b))
 	for d in hungry:
 		var pen: int = p.grid.region_index(d.tile)
+		if not _may(pen, duel): continue
 		# сначала травоядные: друг за друга берутся, только если до тех далеко или их нет
-		if hunt and _plants_near(p, d, pen): continue
+		if _may(pen, hunt) and _plants_near(p, d, pen): continue
 		var alien = null
 		var own = null
 		var least := 0.0
@@ -377,6 +558,11 @@ func _meal(m: Dictionary, dt: float) -> bool:
 			for c in m["pack"]:
 				if _far(c, prey): _close(m, c, dt)       # кто не успел, добегает
 			m["bite"] -= dt
+			if m["pack"].all(func(c): return _far(c, prey)):
+				if m["t"] < 20.0: return true
+				for c in m["pack"]: scared[c.uid] = clock + 40.0       # не пройти: вода, камни
+				_free_pack(m)
+				return false
 			if m["bite"] <= 0.0:
 				m["bite"] = 0.75
 				m["bites"] += 1
@@ -447,7 +633,7 @@ func _rescue(m: Dictionary) -> bool:
 	if _kin(foes[0]) == _kin(prey): return false
 	var help := []
 	for c in p.dinos:
-		if help.size() >= 7: break
+		if help.size() >= 7 and _might(help) > _might(foes) or help.size() >= 14: break
 		if c == prey or not _can_hunt(c) or _busy(c) or _kin(c) != _kin(prey) or p.grid.region_index(c.tile) != m["pen"]: continue
 		if c.position.distance_to(prey.position) < 45.0: help.append(c)
 	if help.is_empty() or _might(help) + _power(prey) <= _might(foes): return false
@@ -542,7 +728,7 @@ func _finish_meal(m: Dictionary) -> void:
 	eaten += 1
 	var text := ("%s съедает: %s (%s)" % [pack[0].nick, prey.nick, prey.species_name]) if pack.size() < 2 else ("Стая из %d съедает: %s (%s)" % [pack.size(), prey.nick, prey.species_name])
 	if m.has("duel"):
-		if not no_ill:
+		if not no_ill and not arenas.has(m["pen"]):
 			for c in pack:
 				if c.ill == "": p.health.make_ill(c, "tummy")
 		text = ("%s (%s) победил и съел: %s (%s)" % [pack[0].nick, pack[0].species_name, prey.nick, prey.species_name]) if pack.size() < 2 else ("Стая из %d (вожак %s, %s) победила: %s (%s)" % [pack.size(), pack[0].nick, pack[0].species_name, prey.nick, prey.species_name])
@@ -601,18 +787,21 @@ func _process(dt: float) -> void:
 	var p = park()
 	if p == null: return
 	if keep_cash and p.economy.money < 1000000: p.economy.borrow(1000000 - p.economy.money)
+	_arena_item()
 	if happy: _feed(p)
-	elif (hunt or duel) and p.speed > 0:
-		hunt_t += 0.25 * p.speed
+	if p.speed > 0:
 		clock += 0.25 * p.speed
+		_arenas(p)
+	if p.speed > 0 and ((hunt or duel) and not happy or not arenas.is_empty()):
+		hunt_t += 0.25 * p.speed
 		if hunt_t >= 2.0:
 			hunt_t = 0.0
-			if hunt: _hunt(p)
-			if duel: _duel(p)
+			_hunt(p)
+			_duel(p)
 		herd_t += 0.25 * p.speed
 		if herd_t >= 1.5:
 			herd_t = 0.0
-			_flock(p)
+			if (hunt or duel) and not happy: _flock(p)
 	if no_ill:
 		p.health.natural = false
 		_cure(p)
