@@ -1,6 +1,6 @@
 extends Node
-# JA Mod 1.6 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
-const VER := "1.6"
+# JA Mod 1.7 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
+const VER := "1.7"
 # Родня: эти виды ходят и охотятся вместе. Кого здесь нет, тот держится только своего вида.
 const KIN := {
 	"velociraptor": "raptor", "utahraptor": "raptor", "deinonychus": "raptor", "pyroraptor": "raptor", "microraptor": "raptor",
@@ -31,6 +31,8 @@ var hunt_t := 0.0
 var herd_t := 0.0
 var arenas := {}      # номер вольера -> {"fight", "gong", "crowd"}
 var arena_mesh: ArrayMesh
+var shows := {}       # вольер, где идёт бой -> {"until", "call", "most"}
+var faints := []      # кто из гостей лежит в обмороке
 var clock := 0.0      # игровые секунды с начала
 var scared := {}      # кого прогнали: uid -> до какого времени не нападает
 var eaten := 0
@@ -154,6 +156,159 @@ func _arena_icon() -> void:
 	if img == null or img.is_empty(): return
 	load("res://scripts/ui/thumbnail_baker.gd")._shared[ARENA] = ImageTexture.create_from_image(img)
 
+# ---------- зрители ----------
+const WOW := ["ОГО!", "МАМА!", "ЖЕСТЬ!", "ОХРЕНЕТЬ!", "Я СНИМАЮ!", "ВОТ ЭТО ДА!", "А-А-А!", "ТАК ЕГО!"]
+const KILL := ["ОН ЕГО СЪЕЛ!", "Я В ШОКЕ!", "ОХРЕНЕТЬ!", "ЕЩЁ!!!", "НЕ МОГУ СМОТРЕТЬ!", "ЭТО В ПРОГРАММЕ?!", "ВЕРНИТЕ БИЛЕТ!", "ЛУЧШИЙ ДЕНЬ!"]
+
+# В вольере драка: зрителей зовут и не отпускают, пока она идёт.
+func _show(pen: int, secs: float, most: int) -> void:
+	if not shows.has(pen): shows[pen] = {"until": 0.0, "call": 0.0, "most": 0}
+	shows[pen]["until"] = maxf(shows[pen]["until"], clock + secs)
+	shows[pen]["most"] = maxi(shows[pen]["most"], most)
+
+func _fans(p: Node, pen: int) -> Array:
+	return p.visitors.filter(func(v): return is_instance_valid(v) and not v.done and not v.scared and v.watching(pen))
+
+func _crowd_tick(p: Node) -> void:
+	for v in p.visitors:
+		if v.has_meta("ja_run") and (v.state != v.State.WALK or v.scared):
+			v._speed /= 1.9      # добежал
+			v.remove_meta("ja_run")
+	for pen in shows.keys():
+		var sh: Dictionary = shows[pen]
+		if clock > sh["until"] or not p.clock.is_open():
+			shows.erase(pen)
+			continue
+		for v in _fans(p, pen):
+			if v.state != v.State.WATCH: continue
+			v._t = maxf(v._t, 1.5 + 0.6 * p.speed)
+			if v._pose == "" or v._pose == "lean":
+				var roll := randf()
+				if roll < 0.05: v.take_photo()
+				elif roll < 0.12: v.awe("", false)
+				elif roll < 0.16: v.wave_back()
+		if clock >= sh["call"]:
+			sh["call"] = clock + 2.0
+			_call_fans(p, pen, sh["most"])
+
+func _call_fans(p: Node, pen: int, most: int) -> void:
+	var spots: Array = p.viewpoints.filter(func(vp): return vp["rid"] == pen and int(vp.get("deck", -1)) < 0 and not bool(vp.get("sky", false)))
+	if spots.is_empty(): return
+	var nav = load("res://scripts/core/grid_nav.gd")
+	var free := []
+	var have := 0
+	for v in p.visitors:
+		if v.done or v.scared or v.state not in [v.State.WALK, v.State.WATCH]: continue
+		if v._rid == pen:
+			have += 1
+			if v.state == v.State.WALK and v._need_shop < 0: _hurry(v)      # и так шёл сюда
+			continue
+		if v._need_shop >= 0 or v._vp_deck >= 0 or v._vp_sky or v._sent_home or v.group != 0 or p.grid.skywalk_at(v.tile) != 0 or not p.grid.is_path(v.tile): continue
+		free.append(v)
+	var mid: Vector3 = p.tile_center(spots[0]["tile"])
+	free.sort_custom(func(a, b): return a.position.distance_squared_to(mid) < b.position.distance_squared_to(mid))
+	for v in free.slice(0, mini(8, most - have) if most > have else 0):
+		var vp: Dictionary = spots[randi() % spots.size()]
+		for k in 2:
+			var c: Dictionary = spots[randi() % spots.size()]
+			if p.tile_center(c["tile"]).distance_to(v.position) < p.tile_center(vp["tile"]).distance_to(v.position): vp = c
+		var way = nav.find_path(p.grid, v.tile, vp["tile"], nav.Mode.VISITOR)
+		if way.is_empty() or way.size() > 90: continue
+		v._set_path(way)
+		v._look = vp["look"]
+		v._rid = pen
+		v.visits_left += 1       # это сверх его планов
+		v.state = v.State.WALK
+		_hurry(v)
+
+func _hurry(v) -> void:
+	if v.has_meta("ja_run"): return
+	v.set_meta("ja_run", true)
+	v._speed *= 1.9
+	if randf() < 0.3: v.emote("alert", Color(0.9, 0.35, 0.2))
+
+# Реакция трибун. force: 1 - укус, 2 - кого-то съели или стая пришла на выручку, 3 - конец боя на арене.
+func _wow(p: Node, pen: int, force: int) -> void:
+	var fans := _fans(p, pen)
+	if fans.is_empty(): return
+	fans.shuffle()
+	var words: Array = KILL if force == 2 else WOW
+	var audio = get_node_or_null("/root/Audio")
+	var at: Vector3 = fans[0].global_position + Vector3(0, 1.5, 0)
+	if audio != null:
+		audio.play_body("crowd_ooh" if fans.size() >= 3 else "visitor_wow", at)
+		if force == 3 and fans.size() >= 3: audio.play_at("applause", at)
+	var loud := 0
+	var down := 0
+	var ran := 0
+	for v in fans:
+		v.satisfaction = minf(100.0, v.satisfaction + [0.0, 1.0, 8.0, 15.0][force])
+		if force == 2 and v.state == v.State.WATCH and not v.is_kid() and v.group == 0 and not v.has_rider():
+			var roll := randf()
+			if roll < 0.10 and down < 3:
+				down += 1
+				_faint(v)
+				continue
+			if roll > 0.96 and ran < 2:
+				ran += 1
+				v.panic(v._look)      # нервы сдали: с криком домой
+				continue
+		if loud < 5 and randf() < 0.6:
+			loud += 1
+			v.awe("", false)
+			_shout(v, words[(loud + randi() % 2 * 4) % words.size()])
+		elif randf() < 0.8: v.awe("", false)
+
+# Крик над головой. В игровой пузырёк длинная фраза не помещается, поэтому просто крупный текст.
+func _shout(v, text: String) -> void:
+	if v._body == null or DisplayServer.get_name() == "headless": return
+	v._emote_cd = 3.0
+	var l := Label3D.new()
+	l.text = text
+	l.font = load("res://scripts/ui/ui_kit.gd").font("display_bold")
+	l.font_size = 64
+	l.outline_size = 18
+	l.modulate = Color(1.0, 0.93, 0.35)
+	l.outline_modulate = Color(0.30, 0.05, 0.03)
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.fixed_size = true
+	l.pixel_size = 0.00036
+	l.no_depth_test = true
+	l.render_priority = 12
+	l.outline_render_priority = 11
+	v.add_child(l)
+	l.position = Vector3(randf_range(-0.4, 0.4), 1.9 + randf() * 1.3, 0)
+	l.scale = Vector3.ONE * 0.2
+	var tw := l.create_tween()
+	tw.tween_property(l, "scale", Vector3.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_interval(1.7)
+	tw.tween_property(l, "position:y", l.position.y + 0.7, 0.5)
+	tw.parallel().tween_property(l, "modulate:a", 0.0, 0.5)
+	tw.parallel().tween_property(l, "outline_modulate:a", 0.0, 0.5)
+	tw.tween_callback(l.queue_free)
+
+func _faint(v) -> void:
+	if v._body == null or faints.any(func(f): return is_same(f["v"], v)): return
+	v.awe("", false)
+	_shout(v, "МНЕ ПЛОХО...")
+	faints.append({"v": v, "t": 0.0})
+
+# Падает навзничь, лежит пять секунд, поднимается.
+func _faint_tick(dt: float) -> void:
+	for i in range(faints.size() - 1, -1, -1):
+		var v = faints[i]["v"]
+		if not is_instance_valid(v) or v._body == null:
+			faints.remove_at(i)
+			continue
+		faints[i]["t"] += dt
+		var t2: float = faints[i]["t"]
+		if t2 > 6.4 or v.state != v.State.WATCH:
+			v._body.rotation.x = 0.0
+			faints.remove_at(i)
+			continue
+		v._t = maxf(v._t, 2.0 + 0.6 * float(v.park.speed))
+		v._body.rotation.x = -PI / 2.0 * (smoothstep(0.5, 1.0, t2) - smoothstep(5.6, 6.4, t2))
+
 # Вольеры с ареной: держит бойцов голодными, объявляет начало и победителя.
 func _arenas(p: Node) -> void:
 	var seen := {}
@@ -185,11 +340,16 @@ func _arenas(p: Node) -> void:
 		a["crowd"] = crowd_now
 		var at := Vector3(p.tile_center(tile).x, 0.5, p.tile_center(tile).z)
 		if not team.is_empty() and (kins.size() > 1 or food > 0):
-			if clock < a["gong"] and not a["fight"]: continue
+			if clock < a["gong"] and not a["fight"]:
+				_show(pen, 4.0, 80)
+				continue
 			if not a["fight"]:
 				a["fight"] = true
 				p.notify_at.emit("Арена: бой начинается, бойцов %d" % team.size(), &"warn", at)
 				say("Арена: бой начинается, бойцов %d" % team.size())
+				var audio = get_node_or_null("/root/Audio")
+				if audio != null: audio.play_at("crowd_ooh", at)
+			_show(pen, 8.0, 80)
 			for d in team:
 				d.starved_hours = 0
 				d.thirst = maxf(d.thirst, 60.0)
@@ -208,9 +368,13 @@ func _arenas(p: Node) -> void:
 					d.on_healed()
 			var text := "Арена: победил %s (%s)" % [team[0].nick, team[0].species_name]
 			if team.size() > 1: text = "Арена: победила стая из %d, вожак %s (%s)" % [team.size(), team[0].nick, team[0].species_name]
+			var seats := _fans(p, pen).size()
+			if seats > 0: text += ". Зрителей: %d" % seats
 			p.notify_at.emit(text, &"warn", at)
 			say(text)
 			team[0]._roar()
+			_show(pen, 6.0, 80)
+			_wow(p, pen, 3)
 	for pen in arenas.keys():
 		if not seen.has(pen): arenas.erase(pen)
 
@@ -400,6 +564,7 @@ func _attack(p: Node, pack: Array, prey, pen: int, duel_scene: bool) -> void:
 	var m := {"park": p, "prey": prey, "pack": pack, "pen": pen, "phase": "chase", "t": 0.0, "bite": 0.0, "bites": 0}
 	if duel_scene: m["duel"] = true
 	meals.append(m)
+	_show(pen, 12.0, 25)
 
 # Ближайшее травоядное в пределах досягаемости, с которым справится стая d; null, если такого нет.
 func _prey_for(p: Node, d, pen: int):
@@ -575,9 +740,12 @@ func _meal(m: Dictionary, dt: float) -> bool:
 					prey._turn_to(m["pack"][0].position - prey.position, 0.2)
 					if m["bites"] < 5: prey.ram()       # слабый тоже огрызается
 				prey._jolt = 0.4
+				_show(m["pen"], 12.0, 25)
+				if m["bites"] in [1, 4]: _wow(p, m["pen"], 1)
 				_sound(p, m["pack"][0])
 			if m["bites"] >= (6 if m.has("duel") else 4):
 				if prey._anims.has("death"): prey._replay("death")
+				_wow(p, m["pen"], 2)
 				_phase(m, "fall")
 		"fall":
 			for c in m["pack"]:
@@ -653,6 +821,7 @@ func _rescue(m: Dictionary) -> bool:
 	p.notify_at.emit(what, &"warn", Vector3(prey.global_position.x, 0.5, prey.global_position.z))
 	say(what)
 	help[0]._roar()
+	_wow(p, m["pen"], 1)
 	if not hungry:
 		m["pack"] = []
 		_free_pack(m)
@@ -773,6 +942,7 @@ func set_crowd(on: bool) -> void:
 # ---------- цикл ----------
 func _process(dt: float) -> void:
 	if not meals.is_empty(): _meals(dt)
+	if not faints.is_empty(): _faint_tick(dt)
 	if fences_ok: _calm(park())
 	var k := Input.is_physical_key_pressed(KEY_F2)
 	if k and not key_down and win: toggle()
@@ -792,6 +962,7 @@ func _process(dt: float) -> void:
 	if p.speed > 0:
 		clock += 0.25 * p.speed
 		_arenas(p)
+		_crowd_tick(p)
 	if p.speed > 0 and ((hunt or duel) and not happy or not arenas.is_empty()):
 		hunt_t += 0.25 * p.speed
 		if hunt_t >= 2.0:
