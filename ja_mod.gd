@@ -1,6 +1,6 @@
 extends Node
-# JA Mod 1.8 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
-const VER := "1.8"
+# JA Mod 1.8.1 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
+const VER := "1.8.1"
 # Родня: эти виды ходят и охотятся вместе. Кого здесь нет, тот держится только своего вида.
 const KIN := {
 	"velociraptor": "raptor", "utahraptor": "raptor", "deinonychus": "raptor", "pyroraptor": "raptor", "microraptor": "raptor",
@@ -59,7 +59,7 @@ func _arena_setup() -> void:
 func _arena_item() -> void:
 	var all: Dictionary = load("res://scripts/core/db.gd").buildables()
 	if not all.has(ARENA):
-		all[ARENA] = {"name": "Арена", "description": "Ставится внутри вольера. Хищники в нём всегда голодны и бьются, пока не останется одна родня. Победителей арена кормит и лечит. Бой начинается через 15 секунд после последнего новичка.",
+		all[ARENA] = {"name": "Arena", "description": "Ставится внутри вольера. Хищники в нём всегда голодны и бьются, пока не останется одна родня. Победителей арена кормит и лечит. Бой начинается через 15 секунд после последнего новичка." if TranslationServer.get_locale().begins_with("ru") else "Place it inside an enclosure. Predators there are always hungry and fight until one family is left. The winners are fed and healed. The fight starts 15 seconds after the last newcomer.",
 			"category": "decor", "cost": 5000, "upkeep": 50, "inside_enclosure": true, "sound": "build_stone", "beauty": 6, "beauty_radius": 3}
 
 # Незнакомое здание игра рисует розовым шаром, здесь он заменяется на модель арены.
@@ -326,7 +326,7 @@ func _arenas(p: Node) -> void:
 		var pen: int = p.grid.region_index(tile)
 		if seen.has(pen): continue
 		seen[pen] = true
-		if not arenas.has(pen): arenas[pen] = {"fight": false, "gong": clock + GONG, "crowd": 0, "bets": [], "open": true, "size": 0}
+		if not arenas.has(pen): arenas[pen] = {"fight": false, "gong": clock + GONG, "crowd": 0, "bets": [], "who": {}, "open": true, "size": 0}
 		var a: Dictionary = arenas[pen]
 		var team := []
 		var kins := {}
@@ -340,6 +340,8 @@ func _arenas(p: Node) -> void:
 			p.security._unease.erase(d.get_instance_id())
 			if d.state == d.State.PUSH: p.security._end_push(d, 5.0)
 			if _can_hunt(d):
+				d.health = maxf(d.health, 12.0)      # при нуле портал забрал бы бойца в больницу
+				_heal_ill(d)
 				team.append(d)
 				kins[_kin(d)] = true
 			elif String(d.data.get("diet", "")) == "herbivore": food += 1
@@ -372,16 +374,14 @@ func _arenas(p: Node) -> void:
 			a["fight"] = false
 			if team.is_empty():
 				a["bets"] = []
+				a["who"] = {}
 				a["open"] = true
 				continue
 			team.sort_custom(func(x, y): return _power(x) > _power(y))
 			for d in team:
 				d.hunger = 95.0
 				d.health = 100.0
-				if d.ill != "":
-					d.ill = ""
-					d.ill_hours = 0
-					d.on_healed()
+				_heal_ill(d)
 			var text := "Арена: победил %s (%s)" % [team[0].nick, team[0].species_name]
 			if team.size() > 1: text = "Арена: победила стая из %d, вожак %s (%s)" % [team.size(), team[0].nick, team[0].species_name]
 			var seats := _fans(p, pen).size()
@@ -418,7 +418,7 @@ func _take_bets(p: Node, pen: int, a: Dictionary, team: Array) -> void:
 		total += might[k]
 	var heard := 0
 	for v in _fans(p, pen):
-		if v.is_kid() or v.group != 0 or a["bets"].any(func(b): return is_same(b["v"], v)): continue
+		if v.is_kid() or v.group != 0 or a["who"].has(v.get_instance_id()): continue
 		var roll := randf() * total
 		var on: String = might.keys()[0]
 		for k in might:
@@ -426,6 +426,7 @@ func _take_bets(p: Node, pen: int, a: Dictionary, team: Array) -> void:
 			roll -= might[k]
 			if roll <= 0.0: break
 		var sum: int = [10, 20, 20, 50, 50, 100][randi() % 6]
+		a["who"][v.get_instance_id()] = true
 		a["bets"].append({"v": v, "on": on, "sum": sum, "side": _side(on, team)})
 		if heard < 2 and randf() < 0.5:
 			heard += 1
@@ -450,6 +451,7 @@ func _close_bets(p: Node, a: Dictionary, at: Vector3) -> void:
 func _pay_bets(p: Node, a: Dictionary, team: Array, at: Vector3) -> void:
 	var bets: Array = a["bets"]
 	a["bets"] = []
+	a["who"] = {}
 	a["open"] = true
 	if bets.is_empty(): return
 	var kin := _kin(team[0])
@@ -489,6 +491,12 @@ func _pay_bets(p: Node, a: Dictionary, team: Array, at: Vector3) -> void:
 	elif lost == 0: text = "Тотализатор: угадали все, делить нечего, ставки вернули"
 	p.notify_at.emit(text, &"info", at)
 	say(text)
+
+func _heal_ill(d) -> void:
+	if d.ill == "": return
+	d.ill = ""
+	d.ill_hours = 0
+	d.on_healed()
 
 # Можно ли охотиться в этом вольере: на арене решает гонг, в остальных - переключатель.
 func _may(pen: int, on: bool) -> bool:
@@ -910,8 +918,8 @@ func _wear(m: Dictionary) -> void:
 	if not m.has("odds"):
 		var mine := pow(_might(m["pack"]), 2.0)
 		m["odds"] = mine / maxf(mine + pow(_power(m["prey"]), 2.0), 0.01)
-	m["prey"].health = maxf(minf(m["prey"].health, 15.0), m["prey"].health - 3.0)
-	for c in m["pack"]: c.health = maxf(minf(c.health, 35.0), c.health - 1.0)
+	m["prey"].health = maxf(minf(m["prey"].health, 30.0), m["prey"].health - 3.0)
+	for c in m["pack"]: c.health = maxf(minf(c.health, 50.0), c.health - 1.0)
 
 # Исход решает сила, но не наверняка: слабый иногда переламывает бой, и тогда падает нападавший.
 func _upset(m: Dictionary) -> bool:
