@@ -1,6 +1,6 @@
 extends Node
-# JA Mod 1.0 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
-const VER := "1.0"
+# JA Mod 1.1 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
+const VER := "1.1"
 var win: Window
 var status: Label
 var info: Label
@@ -16,6 +16,9 @@ var fences_ok := false
 var staff_ok := false
 var fame := false
 var crowd := false
+var hunt := false
+var hunt_t := 0.0
+var eaten := 0
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -159,6 +162,44 @@ func train_all() -> void:
 	for s in p.staff.people.duplicate(): p.staff.add_xp(s, 500.0)
 	say("Опыт +500: %d чел." % p.staff.people.size())
 
+# Голодный хищник съедает ближайшее травоядное в своём вольере, стая рядом наедается вместе с ним.
+func _hunt(p: Node) -> void:
+	for d in p.dinos.duplicate():
+		if not _can_hunt(d) or d.hunger > 35.0: continue
+		var pen: int = p.grid.region_index(d.tile)
+		var prey = null
+		var best := 0.0
+		for o in p.dinos:
+			if String(o.data.get("diet", "")) != "herbivore" or o.loose or p.grid.region_index(o.tile) != pen: continue
+			var far: float = d.global_position.distance_to(o.global_position)
+			if far < 6.0 + _len(d) + _len(o) and (prey == null or far < best):
+				prey = o
+				best = far
+		if prey == null: continue
+		var at: Vector3 = prey.global_position
+		var pack := 0
+		for c in p.dinos:
+			if not _can_hunt(c) or c.hunger > 80.0 or p.grid.region_index(c.tile) != pen: continue
+			if c != d and c.global_position.distance_to(at) > 20.0 + _len(prey): continue
+			c.hunger = 100.0
+			c.starved_hours = 0
+			c.happiness = maxf(c.happiness, 80.0)
+			if c.has_method("_replay") and c.state != c.State.SLEEP: c._replay("attack")
+			pack += 1
+		eaten += 1
+		var text := "%s съедает: %s (%s)" % [d.nick, prey.nick, prey.species_name] if pack < 2 else "Стая из %d съедает: %s (%s)" % [pack, prey.nick, prey.species_name]
+		p.health.sparkles(p, at + Vector3(0, prey.badge_height() * 0.4, 0), Color(0.9, 0.25, 0.15), clampf(_len(prey) * 0.16, 0.6, 2.2), 40)
+		p.remove_dino(prey)
+		p.notify_at.emit(text, &"warn", at)
+		say(text + ". Всего: %d" % eaten)
+		return   # не больше одной жертвы за раз
+
+func _can_hunt(d) -> bool:
+	return String(d.data.get("diet", "")) == "carnivore" and not d.loose and d.is_adult() and d.state != d.State.TRANQ
+
+func _len(d) -> float:
+	return float(d.data.get("length_m", 4)) * d.size_factor()
+
 func gift_egg() -> void:
 	var p = ready_or_say()
 	if p == null: return
@@ -200,6 +241,11 @@ func _process(dt: float) -> void:
 	if p == null: return
 	if keep_cash and p.economy.money < 1000000: p.economy.borrow(1000000 - p.economy.money)
 	if happy: _feed(p)
+	elif hunt and p.speed > 0:
+		hunt_t += 0.25 * p.speed
+		if hunt_t >= 2.0:
+			hunt_t = 0.0
+			_hunt(p)
 	if no_ill:
 		p.health.natural = false
 		_cure(p)
@@ -287,7 +333,7 @@ func _build() -> void:
 	win.visible = false
 	win.always_on_top = true
 	win.unresizable = true
-	win.size = Vector2i(600, 800)
+	win.size = Vector2i(600, 832)
 	win.close_requested.connect(win.hide)
 	add_child(win)
 	var bg := Panel.new()
@@ -342,6 +388,7 @@ func _build() -> void:
 	_btn(h, "Персонал: опыт +500", train_all)
 	_chk(v, "Динозавры всегда сыты и довольны", func(on): happy = on)
 	_chk(v, "Динозавры не болеют", set_no_ill)
+	_chk(v, "Хищники охотятся на травоядных", func(on): hunt = on)
 	_chk(v, "Заборы не ломаются", func(on): fences_ok = on)
 	_chk(v, "Персонал не устаёт", func(on): staff_ok = on)
 	h = _row(v, "Яйцо в подарок")
