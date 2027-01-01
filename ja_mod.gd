@@ -1,6 +1,15 @@
 extends Node
-# JA Mod 1.3 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
-const VER := "1.3"
+# JA Mod 1.4 для Jurassic Architect 1.2.10 (Godot 4.8). F2 открывает и закрывает панель. Только одиночная игра.
+const VER := "1.4"
+# Родня: эти виды ходят и охотятся вместе. Кого здесь нет, тот держится только своего вида.
+const KIN := {
+	"velociraptor": "raptor", "utahraptor": "raptor", "deinonychus": "raptor", "pyroraptor": "raptor", "microraptor": "raptor",
+	"austroraptor": "raptor", "atrociraptor": "raptor", "bambiraptor": "raptor", "dromaeosaurus": "raptor",
+	"trex": "tyrant", "tarbosaurus": "tyrant", "albertosaurus": "tyrant", "gorgosaurus": "tyrant", "yutyrannus": "tyrant", "guanlong": "tyrant",
+	"giganotosaurus": "carchar", "carcharodontosaurus": "carchar", "acrocanthosaurus": "carchar", "concavenator": "carchar",
+	"spinosaurus": "spino", "suchomimus": "spino", "baryonyx": "spino", "irritator": "spino",
+	"allosaurus": "allo", "metriacanthosaurus": "allo", "ceratosaurus": "cerato", "carnotaurus": "cerato",
+	"dilophosaurus": "dilopho", "cryolophosaurus": "dilopho"}
 var win: Window
 var status: Label
 var info: Label
@@ -19,6 +28,7 @@ var crowd := false
 var hunt := false
 var duel := false
 var hunt_t := 0.0
+var herd_t := 0.0
 var eaten := 0
 var meals: Array[Dictionary] = []   # идущие сцены охоты
 
@@ -183,42 +193,111 @@ func _meals(dt: float) -> void:
 	for i in range(meals.size() - 1, -1, -1):
 		if not _meal(meals[i], step): meals.remove_at(i)
 
-# Голодный хищник выбирает ближайшее травоядное в своём вольере, стая рядом охотится вместе с ним.
+func _kin(d) -> String:
+	return KIN.get(d.species_id, d.species_id)
+
+# Голодная родня рядом, которая пойдёт вместе с d. Сытые и чужие не участвуют.
+func _gather(p: Node, d, target, pen: int, below: float) -> Array:
+	var pack := [d]
+	for c in p.dinos:
+		if pack.size() >= 6: break
+		if c == d or is_same(c, target) or not _can_hunt(c) or _busy(c) or c.hunger > below or _kin(c) != _kin(d) or p.grid.region_index(c.tile) != pen: continue
+		if c.global_position.distance_to(target.global_position) < 24.0 + _len(target): pack.append(c)
+	return pack
+
+func _might(pack: Array) -> float:
+	var x := 0.0
+	for c in pack: x += _power(c)
+	return x
+
+func _attack(p: Node, pack: Array, prey, pen: int, duel_scene: bool) -> void:
+	for c in pack + [prey]:
+		if c.state == c.State.SLEEP: c.wake()
+		c.hold()
+	if prey._anims.has("death"):
+		prey._anim.get_animation(prey._anims["death"]).loop_mode = Animation.LOOP_NONE
+	var m := {"park": p, "prey": prey, "pack": pack, "pen": pen, "phase": "chase", "t": 0.0, "bite": 0.0, "bites": 0}
+	if duel_scene: m["duel"] = true
+	meals.append(m)
+
+# Ближайшее травоядное в пределах досягаемости, с которым справится стая d; null, если такого нет.
+func _prey_for(p: Node, d, pen: int):
+	var prey = null
+	var best := 0.0
+	for o in p.dinos:
+		if String(o.data.get("diet", "")) != "herbivore" or o.loose or _busy(o) or p.grid.region_index(o.tile) != pen: continue
+		if o.state == o.State.TRANQ: continue
+		var far: float = d.global_position.distance_to(o.global_position)
+		if far > 14.0 + _len(d) + _len(o) or (prey != null and far >= best): continue
+		if d.hunger > 12.0 and _might(_gather(p, d, o, pen, 70.0)) < _power(o) * 0.35: continue
+		prey = o
+		best = far
+	return prey
+
+func _plants_near(p: Node, d, pen: int) -> bool:
+	for o in p.dinos:
+		if String(o.data.get("diet", "")) == "herbivore" and not o.loose and p.grid.region_index(o.tile) == pen and d.global_position.distance_to(o.global_position) <= 14.0 + _len(d) + _len(o): return true
+	return false
+
+# Голодный хищник выбирает ближайшее травоядное, с которым справится его стая. Совсем голодному всё равно, какого оно размера.
 func _hunt(p: Node) -> void:
 	if meals.size() >= 3: return
-	for d in p.dinos.duplicate():
+	for d in p.dinos:
 		if not _can_hunt(d) or d.hunger > 35.0 or _busy(d): continue
 		var pen: int = p.grid.region_index(d.tile)
-		var prey = null
-		var best := 0.0
-		for o in p.dinos:
-			if String(o.data.get("diet", "")) != "herbivore" or o.loose or _busy(o) or p.grid.region_index(o.tile) != pen: continue
-			if o.state == o.State.TRANQ: continue
-			var far: float = d.global_position.distance_to(o.global_position)
-			if far < 14.0 + _len(d) + _len(o) and (prey == null or far < best):
-				prey = o
-				best = far
+		var prey = _prey_for(p, d, pen)
 		if prey == null: continue
-		var pack := [d]
-		for c in p.dinos:
-			if pack.size() >= 5: break
-			if c == d or not _can_hunt(c) or _busy(c) or c.hunger > 70.0 or p.grid.region_index(c.tile) != pen: continue
-			if c.global_position.distance_to(prey.global_position) < 20.0 + _len(prey): pack.append(c)
-		for c in pack:
-			if c.state == c.State.SLEEP: c.wake()
-			c.hold()
-		if prey.state == prey.State.SLEEP: prey.wake()
-		prey.hold()
-		if prey._anims.has("death"):
-			prey._anim.get_animation(prey._anims["death"]).loop_mode = Animation.LOOP_NONE
-		meals.append({"park": p, "prey": prey, "pack": pack, "pen": pen, "phase": "chase", "t": 0.0, "bite": 0.0, "bites": 0})
+		_attack(p, _gather(p, d, prey, pen, 70.0), prey, pen, false)
 		return
+
+# Сытая родня держится вместе: отставшие подходят к вожаку. Голод важнее: голодные уходят искать еду.
+func _flock(p: Node) -> void:
+	var lead := {}
+	for d in p.dinos:
+		if not _can_hunt(d) or _busy(d): continue
+		var key := "%s|%d" % [_kin(d), p.grid.region_index(d.tile)]
+		if not lead.has(key) or _power(d) > _power(lead[key]): lead[key] = d
+	var nav = load("res://scripts/core/grid_nav.gd")
+	var moved := 0
+	for d in p.dinos:
+		if moved >= 4: return
+		if not _can_hunt(d) or _busy(d) or d.hunger <= 35.0 or d.thirst < 40.0 or not d.free_to_see(): continue
+		var pen: int = p.grid.region_index(d.tile)
+		var boss = lead.get("%s|%d" % [_kin(d), pen])
+		if boss == null or boss == d: continue
+		var room: float = 1.5 + (_len(d) + _len(boss)) * 0.4
+		# считаем не по текущему месту, а по тому, куда оба идут
+		var to: Vector3 = d.walk_target() if d.walk_target() != Vector3.INF else d.position
+		var hub: Vector3 = boss.walk_target() if boss.walk_target() != Vector3.INF else boss.position
+		if to.distance_to(hub) < room + 2.5: continue
+		var fl: Dictionary = nav.flood(p.grid, d.tile, nav.Mode.DINO, pen, false, 1500)
+		var goal := -1
+		var best := INF
+		for i in fl["order"]:
+			var far: float = absf(p.tile_center(p.grid.tile_of(i)).distance_to(hub) - room) + randf()
+			if far < best:
+				best = far
+				goal = i
+		# не пройти ближе (вода, камни): не топтаться зря
+		if goal < 0 or best > absf(to.distance_to(hub) - room) - 1.5: continue
+		var way = nav.path_from_flood(p.grid, fl, goal)
+		if way.size() < 2: continue
+		d.go_see(way, Vector3.ZERO)
+		moved += 1
 
 # Сила: размер, здоровье и немного сытости. По ней решается, кто кого.
 func _power(d) -> float:
 	return _len(d) * (0.4 + 0.6 * clampf(d.health / 100.0, 0.0, 1.0)) * (0.9 + 0.1 * d.hunger / 100.0)
 
-# Травоядных в вольере не осталось, а есть хочется: сильнейший хищник нападает на самого слабого.
+# Сила жертвы вместе с роднёй рядом: за своего вступятся.
+func _guard(p: Node, d, pen: int) -> float:
+	var x := 0.0
+	for c in p.dinos:
+		if _can_hunt(c) and _kin(c) == _kin(d) and p.grid.region_index(c.tile) == pen and (c == d or (not _busy(c) and c.global_position.distance_to(d.global_position) < 24.0)): x += _power(c)
+	return x
+
+# Травоядных рядом нет, а есть хочется: стая родни нападает на самого слабого чужого.
+# Чужих нет, а голод уже нестерпимый: родство больше не считается, сильнейший нападает на слабейшего своего.
 func _duel(p: Node) -> void:
 	if meals.size() >= 3: return
 	var hungry := []
@@ -227,22 +306,28 @@ func _duel(p: Node) -> void:
 	hungry.sort_custom(func(a, b): return _power(a) > _power(b))
 	for d in hungry:
 		var pen: int = p.grid.region_index(d.tile)
-		var weak = null
-		var food := false
+		# сначала травоядные: друг за друга берутся, только если до тех далеко или их нет
+		if hunt and _plants_near(p, d, pen): continue
+		var alien = null
+		var own = null
+		var least := 0.0
 		for o in p.dinos:
 			if o == d or o.loose or p.grid.region_index(o.tile) != pen: continue
-			if hunt and String(o.data.get("diet", "")) == "herbivore":
-				food = true
-				break
-			if _can_hunt(o) and not _busy(o) and _power(o) <= _power(d) and (weak == null or _power(o) < _power(weak)): weak = o
-		if food or weak == null: continue
-		for c in [d, weak]:
-			if c.state == c.State.SLEEP: c.wake()
-			c.hold()
-		if weak._anims.has("death"):
-			weak._anim.get_animation(weak._anims["death"]).loop_mode = Animation.LOOP_NONE
-		meals.append({"park": p, "prey": weak, "pack": [d], "pen": pen, "phase": "chase", "t": 0.0, "bite": 0.0, "bites": 0, "duel": true})
-		return
+			if not _can_hunt(o) or _busy(o): continue
+			if _kin(o) != _kin(d):
+				var guard := _guard(p, o, pen)
+				if alien == null or guard < least:
+					alien = o
+					least = guard
+			elif _power(o) <= _power(d) and (own == null or _power(o) < _power(own)): own = o
+		if alien != null:
+			var pack := _gather(p, d, alien, pen, 40.0)
+			if _might(pack) >= least:
+				_attack(p, pack, alien, pen, true)
+				return
+		if own != null and d.hunger < 8.0:
+			_attack(p, [d], own, pen, true)
+			return
 
 func _busy(d) -> bool:
 	for m in meals:
@@ -311,7 +396,9 @@ func _meal(m: Dictionary, dt: float) -> bool:
 				if prey._anims.has("death"): prey._replay("death")
 				_phase(m, "fall")
 		"fall":
-			if m["t"] > 2.2: _phase(m, "feast")
+			if m["t"] > 2.2:
+				_phase(m, "feast")
+				m["gain"] = _portion(prey, m["pack"])
 		"feast":
 			m["bite"] -= dt
 			for c in m["pack"]:
@@ -319,8 +406,7 @@ func _meal(m: Dictionary, dt: float) -> bool:
 				to.y = 0.0
 				c._turn_to(to, dt)
 				if c._head != null: c._head.amount = 0.7 + 0.3 * sin(m["t"] * 5.0 + c.uid)
-				c.hunger = minf(100.0, c.hunger + dt * 14.0)
-				c.starved_hours = 0
+				c.hunger = minf(100.0, c.hunger + m["gain"] * dt / 8.0)   # пир длится 8 секунд
 			if m["bite"] <= 0.0:
 				m["bite"] = 1.1
 				var c = m["pack"][randi() % m["pack"].size()]
@@ -331,6 +417,12 @@ func _meal(m: Dictionary, dt: float) -> bool:
 				_finish_meal(m)
 				return false
 	return true
+
+# Сколько сытости достанется каждому: чем крупнее добыча и меньше стая, тем больше.
+func _portion(prey, pack: Array) -> float:
+	var mouths := 0.0
+	for c in pack: mouths += _len(c) * _len(c)
+	return clampf(150.0 * _len(prey) * _len(prey) / maxf(mouths, 0.1), 2.0, 100.0)
 
 func _phase(m: Dictionary, to: String) -> void:
 	m["phase"] = to
@@ -351,17 +443,21 @@ func _finish_meal(m: Dictionary) -> void:
 	var p = m["park"]
 	var prey = m["prey"]
 	var pack: Array = m["pack"]
+	var gain: float = m["gain"]
 	for c in pack:
-		c.hunger = 100.0
-		c.starved_hours = 0
-		c.happiness = maxf(c.happiness, 80.0)
+		if gain >= 15.0: c.starved_hours = 0
+		c.happiness = minf(100.0, c.happiness + gain * 0.4)
 	eaten += 1
 	var text := ("%s съедает: %s (%s)" % [pack[0].nick, prey.nick, prey.species_name]) if pack.size() < 2 else ("Стая из %d съедает: %s (%s)" % [pack.size(), prey.nick, prey.species_name])
-	if m.has("duel"): text = "%s (%s) победил и съел: %s (%s)" % [pack[0].nick, pack[0].species_name, prey.nick, prey.species_name]
+	if m.has("duel"):
+		if not no_ill:
+			for c in pack:
+				if c.ill == "": p.health.make_ill(c, "tummy")
+		text = ("%s (%s) победил и съел: %s (%s)" % [pack[0].nick, pack[0].species_name, prey.nick, prey.species_name]) if pack.size() < 2 else ("Стая из %d (вожак %s, %s) победила: %s (%s)" % [pack.size(), pack[0].nick, pack[0].species_name, prey.nick, prey.species_name])
 	var at := Vector3(prey.global_position.x, 0.5, prey.global_position.z)
 	p.remove_dino(prey)
-	p.notify_at.emit(text, &"warn", at)
-	say(text + ". Всего: %d" % eaten)
+	p.notify_at.emit(text + ", сытость +%d" % int(round(gain)), &"warn", at)
+	say(text + ". Сытость +%d. Всего: %d" % [int(round(gain)), eaten])
 	_free_pack(m)
 	pack[0]._roar()
 
@@ -420,6 +516,10 @@ func _process(dt: float) -> void:
 			hunt_t = 0.0
 			if hunt: _hunt(p)
 			if duel: _duel(p)
+		herd_t += 0.25 * p.speed
+		if herd_t >= 1.5:
+			herd_t = 0.0
+			_flock(p)
 	if no_ill:
 		p.health.natural = false
 		_cure(p)
